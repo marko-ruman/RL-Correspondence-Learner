@@ -3,12 +3,12 @@ import torch
 
 from one_to_one.models.discriminator import GPUImagePool, SNPatchGANDiscriminator
 from one_to_one.models.ema import ModelEMA
-from one_to_one.models.generator import CoordAttnResNetGenerator
+from one_to_one.models.generator import SpatialMixerResNetGenerator
 from one_to_one.models.source_loader import AtariReplayBuffer, MixedReplaySampler
 
 
-def test_generator_output_range_and_attention_grads():
-    gen = CoordAttnResNetGenerator(base_channels=24, bottleneck_channels=64, num_attn_blocks=2, num_heads=4)
+def test_generator_output_range_and_mixer_grads():
+    gen = SpatialMixerResNetGenerator(base_channels=16)
     s_t = torch.rand(2, 4, 84, 84)
     f_n = torch.rand(2, 1, 84, 84)
     g_s, g_fn = gen.translate_transition(s_t, f_n)
@@ -23,8 +23,8 @@ def test_generator_output_range_and_attention_grads():
 
     loss = g_s.mean() + g_fn.mean()
     loss.backward()
-    qkv_grad = gen.bottleneck[0].qkv.weight.grad
-    assert qkv_grad is not None and qkv_grad.abs().sum().item() > 0.0
+    mix_grad = gen.mix1.token_mix.weight.grad
+    assert mix_grad is not None and mix_grad.abs().sum().item() > 0.0
 
 
 def test_discriminator_and_gpu_pool():

@@ -30,6 +30,10 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=None)
     parser.add_argument("--grad-accum-steps", type=int, default=None)
     parser.add_argument("--no-grad-checkpointing", action="store_true")
+    parser.add_argument("--cycle-loss-mode", type=str, default=None, choices=["l1", "mse", "hybrid"])
+    parser.add_argument("--q-loss-type", type=str, default=None, choices=["l1", "l2", "smooth_l1"])
+    parser.add_argument("--q-warmup-start", type=int, default=None)
+    parser.add_argument("--q-warmup-steps", type=int, default=None)
     parser.add_argument("--lambda-cyc", type=float, default=None)
     parser.add_argument("--lambda-q", type=float, default=None)
     parser.add_argument("--lambda-m", type=float, default=None)
@@ -44,7 +48,11 @@ def main() -> None:
 
     cfg = load_yaml_config(args.config)
     bench = cfg["benchmark_name"]
-    norm_mode = args.model_loss_norm or cfg.get("model_loss_norm", "l1")
+    norm_mode = args.model_loss_norm or cfg.get("model_loss_norm", "l2")
+    cyc_mode = args.cycle_loss_mode or cfg.get("cycle_loss_mode", "mse")
+    q_lt = args.q_loss_type or cfg.get("q_loss_type", "smooth_l1")
+    q_ws = int(args.q_warmup_start if args.q_warmup_start is not None else cfg.get("q_warmup_start", 1500))
+    q_wst = int(args.q_warmup_steps if args.q_warmup_steps is not None else cfg.get("q_warmup_steps", 2000))
     out_dir = Path(args.out_dir) if args.out_dir else ROOT / f"runs/corr/{bench}/{args.method}/s{args.seed}"
 
     if args.skip_if_done and (out_dir / "summary.json").exists():
@@ -92,8 +100,12 @@ def main() -> None:
         lr_g=float(cfg["lr_g"]),
         lr_d=float(cfg["lr_d"]),
         ema_decay=float(cfg["ema_decay"]),
+        cycle_loss_mode=cyc_mode,
         lambda_cyc=float(args.lambda_cyc if args.lambda_cyc is not None else cfg["lambda_cyc"]),
         lambda_q=float(args.lambda_q if args.lambda_q is not None else cfg["lambda_q"]),
+        q_loss_type=q_lt,
+        q_warmup_start=q_ws,
+        q_warmup_steps=q_wst,
         lambda_m=float(args.lambda_m if args.lambda_m is not None else cfg["lambda_m"]),
         normalize_q_loss=bool(cfg.get("normalize_q_loss", True)),
         model_loss_norm=norm_mode,

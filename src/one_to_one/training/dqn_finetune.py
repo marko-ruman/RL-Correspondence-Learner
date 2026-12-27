@@ -11,21 +11,20 @@ import numpy as np
 import torch
 
 from ..envs.shifted_wrappers import TranslatedEnvWrapper, make_shifted_atari_env
-from ..models.generator import CoordAttnResNetGenerator
+from ..models.generator import SpatialMixerResNetGenerator
 from ..models.source_loader import AtariReplayBuffer, DoubleDQNAgent
 from ..utils import ensure_dir, seed_everything
 
 
-def load_generator_ema(ckpt_path: str | Path, device: torch.device) -> tuple[CoordAttnResNetGenerator, dict[str, Any]]:
+def load_generator_ema(
+    ckpt_path: str | Path, device: torch.device
+) -> tuple[SpatialMixerResNetGenerator, dict[str, Any]]:
     ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
     cfg = ckpt["cfg"]
-    gen = CoordAttnResNetGenerator(
+    gen = SpatialMixerResNetGenerator(
         in_channels=1,
         out_channels=1,
         base_channels=int(cfg.get("base_channels", 32)),
-        bottleneck_channels=int(cfg.get("bottleneck_channels", 160)),
-        num_attn_blocks=int(cfg.get("num_attn_blocks", 2)),
-        num_heads=int(cfg.get("num_heads", 4)),
     ).to(device)
     gen.load_state_dict(ckpt["G_T_ema"])
     gen.eval()

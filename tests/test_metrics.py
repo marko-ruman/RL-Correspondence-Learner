@@ -40,3 +40,8 @@ def test_orientation_diagnostic_detects_vertical_flip():
     assert d_ok["orientation_correct"] == 1.0
     assert d_bad["orientation_correct"] == 0.0
     assert d_inv["orientation_correct"] == 0.0
+
+    # Constant collapsed template must score 0.0 on both flip and rot90
+    blank = np.full((4, 84, 84), 87, dtype=np.uint8)
+    assert compute_translation_diagnostics(blank, clean, "pong_flip_contrast")["orientation_correct"] == 0.0
+    assert compute_translation_diagnostics(blank, clean, "pong_rot90")["orientation_correct"] == 0.0

@@ -29,7 +29,7 @@ except ImportError:
 from ..evaluation.visualization import save_train_preview_grid
 from ..models.discriminator import GPUImagePool, SNPatchGANDiscriminator
 from ..models.ema import ModelEMA
-from ..models.generator import CoordAttnResNetGenerator
+from ..models.generator import SpatialMixerResNetGenerator
 from ..models.source_loader import AtariReplayBuffer, MixedReplaySampler
 from ..utils import ensure_dir, get_git_commit, resolve_amp_dtype, seed_everything
 from .losses import (
@@ -55,18 +55,22 @@ class TrainConfig:
     benchmark_name: str
     method: str
     seed: int = 0
-    total_steps: int = 10_000
+    total_steps: int = 12_000
     batch_size: int = 16
     grad_accum_steps: int = 1
     use_grad_checkpointing: bool = False
     lr_g: float = 2e-4
-    lr_d: float = 2e-4
+    lr_d: float = 1e-4
     ema_decay: float = 0.999
-    lambda_cyc: float = 10.0
-    lambda_q: float = 1.0
-    lambda_m: float = 50.0
+    cycle_loss_mode: str = "mse"
+    lambda_cyc: float = 500.0
+    lambda_q: float = 0.5
+    q_loss_type: str = "smooth_l1"
+    q_warmup_start: int = 1500
+    q_warmup_steps: int = 2000
+    lambda_m: float = 2000.0
     normalize_q_loss: bool = True
-    model_loss_norm: str = "l1"
+    model_loss_norm: str = "l2"
     grad_clip: float = 5.0
     pool_size: int = 64
     eval_every: int = 1000
@@ -156,22 +160,16 @@ class RLCycleGANTrainer:
         self.scaler_d = _make_grad_scaler(enabled=self.use_scaler)
 
         # Single generic unbiased generator architecture for ALL methods & benchmarks
-        self.G_T = CoordAttnResNetGenerator(
+        self.G_T = SpatialMixerResNetGenerator(
             in_channels=1,
             out_channels=1,
             base_channels=cfg.base_channels,
-            bottleneck_channels=cfg.bottleneck_channels,
-            num_attn_blocks=cfg.num_attn_blocks,
-            num_heads=cfg.num_heads,
             use_grad_checkpointing=cfg.use_grad_checkpointing,
         ).to(device)
-        self.G_S = CoordAttnResNetGenerator(
+        self.G_S = SpatialMixerResNetGenerator(
             in_channels=1,
             out_channels=1,
             base_channels=cfg.base_channels,
-            bottleneck_channels=cfg.bottleneck_channels,
-            num_attn_blocks=cfg.num_attn_blocks,
-            num_heads=cfg.num_heads,
             use_grad_checkpointing=cfg.use_grad_checkpointing,
         ).to(device)
         self.D_S = SNPatchGANDiscriminator(in_channels=1, ndf=cfg.ndf).to(device)
@@ -200,6 +198,16 @@ class RLCycleGANTrainer:
         self.start_step = 0
         self.best_val_score = float("inf")
         self.best_val_step = -1
+
+    def current_lambda_q(self, step: int) -> float:
+        """Linearly warm up lambda_q after initial translation stabilizes."""
+        target = self.cfg.eff_lambda_q
+        if target <= 0.0 or step <= self.cfg.q_warmup_start:
+            return 0.0
+        if self.cfg.q_warmup_steps <= 0:
+            return target
+        frac = min(1.0, (step - self.cfg.q_warmup_start) / float(self.cfg.q_warmup_steps))
+        return target * frac
 
     @torch.no_grad()
     def _estimate_q_scale(self, n_batches: int = 8) -> float:
@@ -296,10 +304,12 @@ class RLCycleGANTrainer:
                 recon_s = gt.translate_stack(fake_t)
                 recon_t = gs.translate_stack(fake_s)
 
-            cyc_s_vals.append(float(cycle_loss(recon_s, s_s_f).item()))
-            cyc_t_vals.append(float(cycle_loss(recon_t, s_t_f).item()))
+            cyc_s_vals.append(float(cycle_loss(recon_s, s_s_f, mode=self.cfg.cycle_loss_mode).item()))
+            cyc_t_vals.append(float(cycle_loss(recon_t, s_t_f, mode=self.cfg.cycle_loss_mode).item()))
             if self.q_net is not None:
-                qn, qr = q_consistency_loss(self.q_net, recon_s, s_s_f, q_scale=self.q_scale)
+                qn, qr = q_consistency_loss(
+                    self.q_net, recon_s, s_s_f, q_scale=self.q_scale, loss_type=self.cfg.q_loss_type
+                )
                 q_vals.append(float(qn.item()))
                 q_raw_vals.append(float(qr.item()))
             if self.world_model is not None:
@@ -327,7 +337,7 @@ class RLCycleGANTrainer:
             "val_score": val_score,
         }
 
-    def train_step(self) -> dict[str, float]:
+    def train_step(self, step: int = 1) -> dict[str, float]:
         self.G_T.train()
         self.G_S.train()
         self.D_S.train()
@@ -335,6 +345,7 @@ class RLCycleGANTrainer:
 
         bs = self.cfg.batch_size
         accum = max(1, int(self.cfg.grad_accum_steps))
+        cur_lq = self.current_lambda_q(step)
 
         # -------------------- Generator step (split branches + grad accum) --------------------
         for p in self.D_S.parameters():
@@ -366,7 +377,7 @@ class RLCycleGANTrainer:
                 logits_ds_fake = self.D_S(fake_s_d)
 
             loss_gan_s = lsgan_generator_loss(logits_ds_fake)
-            loss_cyc_t = cycle_loss(recon_t, real_t[:, -1:])
+            loss_cyc_t = cycle_loss(recon_t, real_t[:, -1:], mode=self.cfg.cycle_loss_mode)
             loss_t_branch = loss_gan_s + self.cfg.lambda_cyc * loss_cyc_t
             m_val_log = 0.0
             if self.cfg.eff_lambda_m > 0.0 and self.world_model is not None:
@@ -396,14 +407,14 @@ class RLCycleGANTrainer:
             s_s, _, _, _, _ = self.source_sampler.sample(bs, split="train", rng=self.rng)
             real_s = self._to_float_tensor(s_s)
 
-            use_full_stack_s = self.cfg.eff_lambda_q > 0.0 and self.q_net is not None
+            use_full_stack_s = cur_lq > 0.0 and self.q_net is not None
             if use_full_stack_s:
                 with self._autocast_ctx():
                     fake_t = self.G_S.translate_stack(real_s)
                     recon_s = self.G_T.translate_stack(fake_t)
                     fake_t_d = _pick_random_frames(fake_t)
                     logits_dt_fake = self.D_T(fake_t_d)
-                loss_cyc_s = cycle_loss(recon_s, real_s)
+                loss_cyc_s = cycle_loss(recon_s, real_s, mode=self.cfg.cycle_loss_mode)
             else:
                 real_s_1 = real_s[:, -1:]
                 with self._autocast_ctx():
@@ -411,15 +422,17 @@ class RLCycleGANTrainer:
                     recon_s = self.G_T(fake_t)
                     fake_t_d = fake_t
                     logits_dt_fake = self.D_T(fake_t_d)
-                loss_cyc_s = cycle_loss(recon_s, real_s_1)
+                loss_cyc_s = cycle_loss(recon_s, real_s_1, mode=self.cfg.cycle_loss_mode)
 
             loss_gan_t = lsgan_generator_loss(logits_dt_fake)
             loss_s_branch = loss_gan_t + self.cfg.lambda_cyc * loss_cyc_s
             q_val_log = 0.0
             q_raw_log = 0.0
             if use_full_stack_s:
-                l_q, l_q_raw = q_consistency_loss(self.q_net, recon_s, real_s, q_scale=self.q_scale)
-                loss_s_branch = loss_s_branch + self.cfg.eff_lambda_q * l_q
+                l_q, l_q_raw = q_consistency_loss(
+                    self.q_net, recon_s, real_s, q_scale=self.q_scale, loss_type=self.cfg.q_loss_type
+                )
+                loss_s_branch = loss_s_branch + cur_lq * l_q
                 q_val_log = float(l_q.detach().item())
                 q_raw_log = float(l_q_raw.detach().item())
 
@@ -440,7 +453,7 @@ class RLCycleGANTrainer:
             tot_g += (
                 float((loss_gan_s + loss_gan_t).detach().item())
                 + self.cfg.lambda_cyc * float((loss_cyc_s + loss_cyc_t).detach().item())
-                + self.cfg.eff_lambda_q * q_val_log
+                + cur_lq * q_val_log
                 + self.cfg.eff_lambda_m * m_val_log
             )
             d_batches.append((real_s_d, fake_s_d_det, real_t_d, fake_t_d_det))
@@ -516,6 +529,7 @@ class RLCycleGANTrainer:
             "loss_q_raw": tot_q_raw / accum,
             "loss_m": tot_m / accum,
             "loss_d": tot_d / accum,
+            "eff_lambda_q": cur_lq,
             "lr": float(self.opt_G.param_groups[0]["lr"]),
         }
 
@@ -533,7 +547,8 @@ class RLCycleGANTrainer:
         (self.out_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
         metrics_path = self.out_dir / "metrics.jsonl"
-        burn_in = self.cfg.total_steps // 3
+        q_done = (self.cfg.q_warmup_start + self.cfg.q_warmup_steps) if self.cfg.eff_lambda_q > 0.0 else 0
+        burn_in = min(self.cfg.total_steps, max(self.cfg.total_steps // 3, q_done))
         t0 = time.time()
 
         # Fixed validation sample for consistent visual previews
@@ -545,7 +560,7 @@ class RLCycleGANTrainer:
 
         with open(metrics_path, "a", encoding="utf-8") as log_f:
             for step in range(self.start_step + 1, self.cfg.total_steps + 1):
-                stats = self.train_step()
+                stats = self.train_step(step)
                 if step == 1 or step % self.cfg.log_every == 0 or step == self.cfg.total_steps:
                     rec = {"step": step, "elapsed_s": round(time.time() - t0, 1), **stats}
                     log_f.write(json.dumps(rec) + "\n")

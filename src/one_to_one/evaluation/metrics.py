@@ -152,23 +152,34 @@ def compute_translation_diagnostics(
     mse_all = float(np.mean((tr - cl) ** 2))
     psnr = float(10.0 * np.log10(1.0 / max(mse_all, 1e-8)))
 
-    # Orientation accuracy (strictly for diagnostic evaluation)
+    # Orientation accuracy (strictly for diagnostic evaluation, with anti-collapse std guard)
     orientation_correct = 1.0
     if shift_type in ("pong_flip_contrast", "pong_flip_clutter"):
         cl_flip = flip_pong_playfield(cl)
         a = tr[:, 14:78].reshape(-1)
         b_ok = cl[:, 14:78].reshape(-1)
         b_fl = cl_flip[:, 14:78].reshape(-1)
+        std_a = float(np.std(a))
+        std_ok = float(np.std(b_ok))
         a_c = a - a.mean()
         ok_c = b_ok - b_ok.mean()
         fl_c = b_fl - b_fl.mean()
         denom_a = float(np.linalg.norm(a_c)) + 1e-8
         corr_ok = float(np.dot(a_c, ok_c) / (denom_a * (float(np.linalg.norm(ok_c)) + 1e-8)))
         corr_fl = float(np.dot(a_c, fl_c) / (denom_a * (float(np.linalg.norm(fl_c)) + 1e-8)))
-        orientation_correct = 1.0 if (corr_ok > corr_fl and corr_ok > 0.1) else 0.0
+        orientation_correct = 1.0 if (corr_ok > corr_fl and corr_ok > 0.25 and std_a > 0.25 * std_ok) else 0.0
     elif shift_type == "pong_rot90":
-        mses = [float(np.mean((tr - np.rot90(cl, k=k, axes=(-2, -1))) ** 2)) for k in range(4)]
-        orientation_correct = 1.0 if int(np.argmin(mses)) == 0 else 0.0
+        a = tr.reshape(-1)
+        std_a = float(np.std(a))
+        std_cl = float(np.std(cl))
+        a_c = a - a.mean()
+        denom_a = float(np.linalg.norm(a_c)) + 1e-8
+        corrs = []
+        for k in range(4):
+            bk = np.rot90(cl, k=k, axes=(-2, -1)).reshape(-1)
+            bk_c = bk - bk.mean()
+            corrs.append(float(np.dot(a_c, bk_c) / (denom_a * (float(np.linalg.norm(bk_c)) + 1e-8))))
+        orientation_correct = 1.0 if (int(np.argmax(corrs)) == 0 and corrs[0] > 0.25 and std_a > 0.25 * std_cl) else 0.0
 
     # Foreground & ball-pixel MSE
     f_tr, f_cl = tr[-1], cl[-1]

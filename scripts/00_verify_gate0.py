@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from one_to_one.envs.shifted_wrappers import flip_pong_playfield, make_shifted_atari_env
 from one_to_one.evaluation.visualization import save_shift_sanity_strip
-from one_to_one.models.generator import CoordAttnResNetGenerator
+from one_to_one.models.generator import SpatialMixerResNetGenerator
 from one_to_one.models.source_loader import (
     AtariWorldModel,
     NatureQNetwork,
@@ -86,10 +86,10 @@ def _find_and_erase_ball(clean_stack: np.ndarray, game: str) -> tuple[np.ndarray
 
 
 def run_gradient_isolation_check(device: torch.device) -> dict[str, object]:
-    """Verify gradients flow into G_T/G_S (incl. attention QKV) while Q_S/F_S stay frozen."""
+    """Verify gradients flow into G_T/G_S (incl. SpatialMixer) while Q_S/F_S stay frozen."""
     seed_everything(0)
-    g_t = CoordAttnResNetGenerator().to(device)
-    g_s = CoordAttnResNetGenerator().to(device)
+    g_t = SpatialMixerResNetGenerator().to(device)
+    g_s = SpatialMixerResNetGenerator().to(device)
     q_net = freeze_module(NatureQNetwork(4, 18).to(device))
     wm = freeze_module(AtariWorldModel(num_actions=18, base_channels=16).to(device))
 
@@ -102,29 +102,29 @@ def run_gradient_isolation_check(device: torch.device) -> dict[str, object]:
     fake_t = g_s.translate_stack(s_s)
     recon_s = g_t.translate_stack(fake_t)
 
-    l_cyc = cycle_loss(recon_s, s_s)
-    l_q, _ = q_consistency_loss(q_net, recon_s, s_s, q_scale=1.0)
-    l_m = model_dynamics_loss(wm, fake_s, a_t, fake_sn, norm="l1")
+    l_cyc = cycle_loss(recon_s, s_s, mode="mse")
+    l_q, _ = q_consistency_loss(q_net, recon_s, s_s, q_scale=1.0, loss_type="smooth_l1")
+    l_m = model_dynamics_loss(wm, fake_s, a_t, fake_sn, norm="l2")
     loss = l_cyc + l_q + l_m
     loss.backward()
 
     q_grads_none = all(p.grad is None for p in q_net.parameters())
     wm_grads_none = all(p.grad is None for p in wm.parameters())
-    gt_qkv_grad = float(g_t.bottleneck[0].qkv.weight.grad.abs().mean().item())
-    gs_qkv_grad = float(g_s.bottleneck[0].qkv.weight.grad.abs().mean().item())
+    gt_mixer_grad = float(g_t.mix1.token_mix.weight.grad.abs().mean().item())
+    gs_mixer_grad = float(g_s.mix1.token_mix.weight.grad.abs().mean().item())
     gt_finite = all(
         (p.grad is None) or bool(torch.isfinite(p.grad).all().item()) for p in g_t.parameters()
     )
     gs_finite = all(
         (p.grad is None) or bool(torch.isfinite(p.grad).all().item()) for p in g_s.parameters()
     )
-    passed = q_grads_none and wm_grads_none and gt_finite and gs_finite and gt_qkv_grad > 0 and gs_qkv_grad > 0
+    passed = q_grads_none and wm_grads_none and gt_finite and gs_finite and gt_mixer_grad > 0 and gs_mixer_grad > 0
     return {
         "passed": passed,
         "q_grads_all_none": q_grads_none,
         "wm_grads_all_none": wm_grads_none,
-        "gt_attn_qkv_grad_mean": gt_qkv_grad,
-        "gs_attn_qkv_grad_mean": gs_qkv_grad,
+        "gt_mixer_grad_mean": gt_mixer_grad,
+        "gs_mixer_grad_mean": gs_mixer_grad,
         "gt_grads_finite": gt_finite,
         "gs_grads_finite": gs_finite,
     }
@@ -148,7 +148,7 @@ def main() -> None:
     # 1. Gradient isolation & attention flow
     grad_res = run_gradient_isolation_check(device)
     results["gradient_isolation"] = grad_res
-    print(f"[1] Gradient isolation & attention QKV flow: {'PASS' if grad_res['passed'] else 'FAIL'} -> {grad_res}")
+    print(f"[1] Gradient isolation & SpatialMixer flow: {'PASS' if grad_res['passed'] else 'FAIL'} -> {grad_res}")
 
     # 2. Visual shift sanity strips across all 4 benchmarks
     strips = []
@@ -192,7 +192,8 @@ def main() -> None:
             _, info = env.reset(seed=7)
             for _ in range(25):
                 _, _, _, _, info = env.step(0)
-            lm_true_list, lm_flip_list = [], []
+            lm_true_l1_list, lm_flip_l1_list = [], []
+            lm_true_l2_list, lm_flip_l2_list = [], []
             prev_c = info["clean_obs"].copy()
             for t in range(16):
                 a = 2 if t < 8 else 5  # UP then DOWN
@@ -204,23 +205,32 @@ def main() -> None:
                 fn_fl = flip_pong_playfield(fn_ok)
                 at_t = torch.tensor([a], dtype=torch.long, device=device)
                 with torch.no_grad():
-                    lm_true_list.append(float(model_dynamics_loss(wm, st_ok, at_t, fn_ok, norm="l1").item()))
-                    lm_flip_list.append(float(model_dynamics_loss(wm, st_fl, at_t, fn_fl, norm="l1").item()))
+                    lm_true_l1_list.append(float(model_dynamics_loss(wm, st_ok, at_t, fn_ok, norm="l1").item()))
+                    lm_flip_l1_list.append(float(model_dynamics_loss(wm, st_fl, at_t, fn_fl, norm="l1").item()))
+                    lm_true_l2_list.append(float(model_dynamics_loss(wm, st_ok, at_t, fn_ok, norm="l2").item()))
+                    lm_flip_l2_list.append(float(model_dynamics_loss(wm, st_fl, at_t, fn_fl, norm="l2").item()))
                 prev_c = nxt_c
             env.close()
-            lm_true = float(np.mean(lm_true_list))
-            lm_flip = float(np.mean(lm_flip_list))
-            ratio = lm_flip / max(lm_true, 1e-8)
+            lm_true_l1 = float(np.mean(lm_true_l1_list))
+            lm_flip_l1 = float(np.mean(lm_flip_l1_list))
+            ratio_l1 = lm_flip_l1 / max(lm_true_l1, 1e-8)
+            lm_true_l2 = float(np.mean(lm_true_l2_list))
+            lm_flip_l2 = float(np.mean(lm_flip_l2_list))
+            ratio_l2 = lm_flip_l2 / max(lm_true_l2, 1e-8)
             results["pong_lm_flip_gap"] = {
-                "lm_true_orientation": lm_true,
-                "lm_flipped_orientation": lm_flip,
-                "flip_to_true_ratio": ratio,
+                "lm_true_l1": lm_true_l1,
+                "lm_flipped_l1": lm_flip_l1,
+                "flip_to_true_ratio_l1": ratio_l1,
+                "lm_true_l2": lm_true_l2,
+                "lm_flipped_l2": lm_flip_l2,
+                "flip_to_true_ratio_l2": ratio_l2,
                 "mode": "real" if use_real else "synthetic",
             }
-            tag = "PASS" if (not use_real or ratio > 1.5) else "WARN"
+            tag = "PASS" if (not use_real or ratio_l2 > 1.5) else "WARN"
             print(
                 f"[3] Pong L_M flip gap ({results['pong_lm_flip_gap']['mode']}): {tag} | "
-                f"true={lm_true:.5f}, flipped={lm_flip:.5f}, ratio={ratio:.2f}x"
+                f"L1: {lm_true_l1:.5f} vs {lm_flip_l1:.5f} ({ratio_l1:.2f}x) | "
+                f"L2: {lm_true_l2:.6f} vs {lm_flip_l2:.6f} ({ratio_l2:.2f}x)"
             )
 
         # Ball-drop L_Q sensitivity

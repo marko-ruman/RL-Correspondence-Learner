@@ -34,7 +34,7 @@ PRIOR_ART_TABLE = """| Method | Unpaired Data | Action/Dynamics Loss | Value/Q L
 | **ILA (Yoneda et al., RSS 2022)** | Yes | Dynamics adaptation | No | No | Partial | Partial |
 | **SCMA (IJCAI 2025, concurrent)** | Yes | Cross-domain MDP align | Value-aware | No | — | — |
 | **Paper E (2024, legacy)** | Yes | `L_M` (forward) | `L_Q` (cycle Q) | `rotation` layer (Exp 2) | Untested | Untested |
-| **Paper E (this suite, unbiased)** | Yes | **`L_M` (FiLM U-Net)** | **`L_Q` (Q-weighted cycle)** | **NONE (CoordConv+MHSA)** | **Yes (`Pong-Flip*`)** | **Yes (`*-Clutter`)** |
+| **Paper E (this suite, unbiased)** | Yes | **`L_M` (FiLM U-Net)** | **`L_Q` (Q-weighted cycle)** | **NONE (InstanceNorm + 21×21 Spatial MLP-Mixer)** | **Yes (`Pong-Flip*`)** | **Yes (`*-Clutter`)** |
 """
 
 
@@ -226,7 +226,7 @@ def main() -> None:
         "- **Novotný Q4 (finite-sample bound on `D_Φ`):** Honestly framed as an idealized optimality characterization / heuristic regularizer; we make zero finite-sample value-error claim for the learned GAN.",
         "- **Novotný Q5 (`|M_T|` accounting & checkpoint leakage):** Legacy `best_model` selection by target reward is completely removed. Checkpoints are chosen strictly unsupervised on a chronological 10% validation split, and all fine-tuning curves & AUCs include `|M_T|` on the x-axis.",
         "- **Straka #7 (`L_Q` vanishes under exact cycle):** Acknowledged explicitly. In practice under finite capacity and background clutter, `G_T(G_S(s)) ≠ s`, so `L_Q` acts as a *Q-weighted perceptual cycle regularizer* protecting low-pixel-area, high-value objects (the 2×2 ball and paddle).",
-        "- **Straka #8 (disentangling loss vs architecture):** All 4 GAN objectives (`CycleGAN`, `Q-only`, `M-only`, `Full`) share ONE identical unbiased `CoordAttnResNetGenerator` with NO rotation/flip layer and identical `λ_Cyc`. Analytic `oracle` inverse scores are reported separately as ceilings.",
+        "- **Straka #8 (disentangling loss vs architecture):** All 4 GAN objectives (`CycleGAN`, `Q-only`, `M-only`, `Full`) share ONE identical unbiased `SpatialMixerResNetGenerator` (`InstanceNorm2d` + `21×21` Spatial MLP-Mixer, NO rotation/flip layer) and identical `λ_Cyc`. Analytic `oracle` inverse scores are reported separately as ceilings.",
         "- **Pevný (vertical symmetry & prior art):** Tested explicitly on `Pong-FlipContrast` and `Pong-FlipClutter`, where appearance-only methods face vertical-symmetry ambiguity while `L_M` uniquely resolves orientation via action-conditioned dynamics.",
     ])
 
