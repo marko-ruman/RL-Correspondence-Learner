@@ -116,9 +116,9 @@ class CoordAttnResNetGenerator(nn.Module):
         self,
         in_channels: int = 1,
         out_channels: int = 1,
-        base_channels: int = 48,
+        base_channels: int = 32,
         bottleneck_channels: int = 160,
-        num_attn_blocks: int = 3,
+        num_attn_blocks: int = 2,
         num_heads: int = 4,
         height: int = 84,
         width: int = 84,
@@ -133,19 +133,20 @@ class CoordAttnResNetGenerator(nn.Module):
 
         c1 = base_channels
         c2 = base_channels * 2
-        c3 = bottleneck_channels
+        c3 = base_channels * 4
+        c4 = bottleneck_channels
 
         ys = torch.linspace(-1.0, 1.0, height)
         xs = torch.linspace(-1.0, 1.0, width)
         yy, xx = torch.meshgrid(ys, xs, indexing="ij")
         self.register_buffer("coord_grid", torch.stack([yy, xx], dim=0).unsqueeze(0))
 
-        bh = math.ceil(height / 4)
-        bw = math.ceil(width / 4)
-        self.register_buffer("sincos_pos", _build_2d_sincos_pos_embed(c3, bh, bw))
-        self.learn_pos = nn.Parameter(torch.zeros(1, c3, bh, bw))
+        bh = math.ceil(height / 8)
+        bw = math.ceil(width / 8)
+        self.register_buffer("sincos_pos", _build_2d_sincos_pos_embed(c4, bh, bw))
+        self.learn_pos = nn.Parameter(torch.zeros(1, c4, bh, bw))
 
-        # Encoder: 84 -> 42 -> 21 (no skips to decoder!)
+        # Encoder: 84 -> 42 -> 21 -> 11 (exact match to AtariWorldModel bottleneck, NO skips!)
         self.enc1 = nn.Sequential(
             nn.Conv2d(in_channels + 2, c1, kernel_size=3, padding=1),
             _make_group_norm(c1),
@@ -162,14 +163,27 @@ class CoordAttnResNetGenerator(nn.Module):
             nn.Conv2d(c2, c3, kernel_size=4, stride=2, padding=1),
             _make_group_norm(c3),
             nn.SiLU(),
+            ConvResBlock(c3),
+        )
+        self.enc4 = nn.Sequential(
+            nn.Conv2d(c3, c4, kernel_size=3, stride=2, padding=1),
+            _make_group_norm(c4),
+            nn.SiLU(),
         )
 
-        # Global spatial routing bottleneck at 21x21
+        # Global spatial routing bottleneck at 11x11 (121 tokens: 13.3x cheaper than 21x21!)
         self.bottleneck = nn.ModuleList(
-            [SpatialTransformerResBlock(c3, num_heads=num_heads) for _ in range(num_attn_blocks)]
+            [SpatialTransformerResBlock(c4, num_heads=num_heads) for _ in range(num_attn_blocks)]
         )
 
-        # Decoder: 21 -> 42 -> 84 (nearest upsample + 3x3 conv, zero checkerboard artifacts)
+        # Decoder: 11 -> 21 -> 42 -> 84 (nearest upsample + 3x3 conv, zero checkerboard artifacts)
+        self.dec3 = nn.Sequential(
+            nn.Upsample(size=(math.ceil(height / 4), math.ceil(width / 4)), mode="nearest"),
+            nn.Conv2d(c4, c3, kernel_size=3, padding=1),
+            _make_group_norm(c3),
+            nn.SiLU(),
+            ConvResBlock(c3),
+        )
         self.dec2 = nn.Sequential(
             nn.Upsample(scale_factor=2, mode="nearest"),
             nn.Conv2d(c3, c2, kernel_size=3, padding=1),
@@ -195,7 +209,7 @@ class CoordAttnResNetGenerator(nn.Module):
             coords = F.interpolate(coords, size=(h, w), mode="bilinear", align_corners=True)
         inp = torch.cat([x_centered, coords.expand(b, -1, -1, -1)], dim=1)
 
-        z = self.enc3(self.enc2(self.enc1(inp)))
+        z = self.enc4(self.enc3(self.enc2(self.enc1(inp))))
         pos = self.sincos_pos.to(device=z.device, dtype=z.dtype) + self.learn_pos.to(dtype=z.dtype)
         if z.shape[2:] != pos.shape[2:]:
             pos = F.interpolate(pos, size=z.shape[2:], mode="bilinear", align_corners=True)
@@ -206,9 +220,14 @@ class CoordAttnResNetGenerator(nn.Module):
             else:
                 z = blk(z)
 
-        u = self.dec2(z)
-        if u.shape[2:] != (math.ceil(h / 2), math.ceil(w / 2)):
-            u = F.interpolate(u, size=(math.ceil(h / 2), math.ceil(w / 2)), mode="nearest")
+        u = self.dec3(z)
+        target_2 = (math.ceil(h / 4), math.ceil(w / 4))
+        if u.shape[2:] != target_2:
+            u = F.interpolate(u, size=target_2, mode="nearest")
+        u = self.dec2(u)
+        target_1 = (math.ceil(h / 2), math.ceil(w / 2))
+        if u.shape[2:] != target_1:
+            u = F.interpolate(u, size=target_1, mode="nearest")
         u = self.dec1(u)
         if u.shape[2:] != (h, w):
             u = F.interpolate(u, size=(h, w), mode="nearest")

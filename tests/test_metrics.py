@@ -35,5 +35,8 @@ def test_orientation_diagnostic_detects_vertical_flip():
     clean[:, 20:26, 70:74] = 147  # asymmetric paddle near top
     d_ok = compute_translation_diagnostics(clean, clean, "pong_flip_contrast")
     d_bad = compute_translation_diagnostics(flip_pong_playfield(clean), clean, "pong_flip_contrast")
+    inverted_flipped = np.clip(245.0 - 0.90 * flip_pong_playfield(clean).astype(np.float32), 0, 255).astype(np.uint8)
+    d_inv = compute_translation_diagnostics(inverted_flipped, clean, "pong_flip_contrast")
     assert d_ok["orientation_correct"] == 1.0
     assert d_bad["orientation_correct"] == 0.0
+    assert d_inv["orientation_correct"] == 0.0

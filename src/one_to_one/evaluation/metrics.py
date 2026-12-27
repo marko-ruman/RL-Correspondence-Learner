@@ -156,9 +156,16 @@ def compute_translation_diagnostics(
     orientation_correct = 1.0
     if shift_type in ("pong_flip_contrast", "pong_flip_clutter"):
         cl_flip = flip_pong_playfield(cl)
-        mse_correct = float(np.mean((tr[:, 14:78] - cl[:, 14:78]) ** 2))
-        mse_wrong = float(np.mean((tr[:, 14:78] - cl_flip[:, 14:78]) ** 2))
-        orientation_correct = 1.0 if mse_correct < mse_wrong else 0.0
+        a = tr[:, 14:78].reshape(-1)
+        b_ok = cl[:, 14:78].reshape(-1)
+        b_fl = cl_flip[:, 14:78].reshape(-1)
+        a_c = a - a.mean()
+        ok_c = b_ok - b_ok.mean()
+        fl_c = b_fl - b_fl.mean()
+        denom_a = float(np.linalg.norm(a_c)) + 1e-8
+        corr_ok = float(np.dot(a_c, ok_c) / (denom_a * (float(np.linalg.norm(ok_c)) + 1e-8)))
+        corr_fl = float(np.dot(a_c, fl_c) / (denom_a * (float(np.linalg.norm(fl_c)) + 1e-8)))
+        orientation_correct = 1.0 if (corr_ok > corr_fl and corr_ok > 0.1) else 0.0
     elif shift_type == "pong_rot90":
         mses = [float(np.mean((tr - np.rot90(cl, k=k, axes=(-2, -1))) ** 2)) for k in range(4)]
         orientation_correct = 1.0 if int(np.argmin(mses)) == 0 else 0.0

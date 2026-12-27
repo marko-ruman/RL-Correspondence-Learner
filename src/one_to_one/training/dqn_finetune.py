@@ -22,9 +22,9 @@ def load_generator_ema(ckpt_path: str | Path, device: torch.device) -> tuple[Coo
     gen = CoordAttnResNetGenerator(
         in_channels=1,
         out_channels=1,
-        base_channels=int(cfg.get("base_channels", 48)),
+        base_channels=int(cfg.get("base_channels", 32)),
         bottleneck_channels=int(cfg.get("bottleneck_channels", 160)),
-        num_attn_blocks=int(cfg.get("num_attn_blocks", 3)),
+        num_attn_blocks=int(cfg.get("num_attn_blocks", 2)),
         num_heads=int(cfg.get("num_heads", 4)),
     ).to(device)
     gen.load_state_dict(ckpt["G_T_ema"])

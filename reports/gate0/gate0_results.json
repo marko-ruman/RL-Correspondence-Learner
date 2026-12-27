@@ -1,0 +1,31 @@
+{
+  "gradient_isolation": {
+    "passed": true,
+    "q_grads_all_none": true,
+    "wm_grads_all_none": true,
+    "gt_attn_qkv_grad_mean": 3.7716315546276746e-06,
+    "gs_attn_qkv_grad_mean": 3.106503072558553e-07,
+    "gt_grads_finite": true,
+    "gs_grads_finite": true
+  },
+  "pong_lm_flip_gap": {
+    "lm_true_orientation": 0.0018668078773771413,
+    "lm_flipped_orientation": 0.003144482194329612,
+    "flip_to_true_ratio": 1.6844166089268913,
+    "mode": "real"
+  },
+  "pong_ball_drop_sensitivity": {
+    "erased_pixels": 6,
+    "delta_cyc_l1": 5.877351213712245e-05,
+    "delta_q_l1": 0.2970459759235382,
+    "q_to_cyc_ratio": 5054.07904211187,
+    "mode": "real"
+  },
+  "breakout_ball_drop_sensitivity": {
+    "erased_pixels": 4,
+    "delta_cyc_l1": 5.807878915220499e-05,
+    "delta_q_l1": 0.14193201065063477,
+    "q_to_cyc_ratio": 2443.7839135846766,
+    "mode": "real"
+  }
+}

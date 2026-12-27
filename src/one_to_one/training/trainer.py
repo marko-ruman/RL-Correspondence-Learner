@@ -55,28 +55,28 @@ class TrainConfig:
     benchmark_name: str
     method: str
     seed: int = 0
-    total_steps: int = 30_000
+    total_steps: int = 10_000
     batch_size: int = 16
-    grad_accum_steps: int = 2
-    use_grad_checkpointing: bool = True
+    grad_accum_steps: int = 1
+    use_grad_checkpointing: bool = False
     lr_g: float = 2e-4
     lr_d: float = 2e-4
     ema_decay: float = 0.999
     lambda_cyc: float = 10.0
     lambda_q: float = 1.0
-    lambda_m: float = 10.0
+    lambda_m: float = 50.0
     normalize_q_loss: bool = True
     model_loss_norm: str = "l1"
     grad_clip: float = 5.0
     pool_size: int = 64
-    eval_every: int = 2000
+    eval_every: int = 1000
     val_batches: int = 8
     log_every: int = 200
-    preview_every: int = 5000
+    preview_every: int = 2000
     amp_dtype: str = "auto"
-    base_channels: int = 48
+    base_channels: int = 32
     bottleneck_channels: int = 160
-    num_attn_blocks: int = 3
+    num_attn_blocks: int = 2
     num_heads: int = 4
     ndf: int = 64
     explore_prob: float = 0.0
@@ -360,12 +360,13 @@ class RLCycleGANTrainer:
 
             with self._autocast_ctx():
                 fake_s, fake_s_next = self.G_T.translate_transition(real_t, real_t_next)
-                recon_t = self.G_S.translate_stack(fake_s)
                 fake_s_d = _pick_random_frames(fake_s)
+                # G_S is per-frame, so 1-frame L_Cyc_T has identical expectation and is ~4x cheaper
+                recon_t = self.G_S(fake_s[:, -1:])
                 logits_ds_fake = self.D_S(fake_s_d)
 
             loss_gan_s = lsgan_generator_loss(logits_ds_fake)
-            loss_cyc_t = cycle_loss(recon_t, real_t)
+            loss_cyc_t = cycle_loss(recon_t, real_t[:, -1:])
             loss_t_branch = loss_gan_s + self.cfg.lambda_cyc * loss_cyc_t
             m_val_log = 0.0
             if self.cfg.eff_lambda_m > 0.0 and self.world_model is not None:
@@ -395,18 +396,28 @@ class RLCycleGANTrainer:
             s_s, _, _, _, _ = self.source_sampler.sample(bs, split="train", rng=self.rng)
             real_s = self._to_float_tensor(s_s)
 
-            with self._autocast_ctx():
-                fake_t = self.G_S.translate_stack(real_s)
-                recon_s = self.G_T.translate_stack(fake_t)
-                fake_t_d = _pick_random_frames(fake_t)
-                logits_dt_fake = self.D_T(fake_t_d)
+            use_full_stack_s = self.cfg.eff_lambda_q > 0.0 and self.q_net is not None
+            if use_full_stack_s:
+                with self._autocast_ctx():
+                    fake_t = self.G_S.translate_stack(real_s)
+                    recon_s = self.G_T.translate_stack(fake_t)
+                    fake_t_d = _pick_random_frames(fake_t)
+                    logits_dt_fake = self.D_T(fake_t_d)
+                loss_cyc_s = cycle_loss(recon_s, real_s)
+            else:
+                real_s_1 = real_s[:, -1:]
+                with self._autocast_ctx():
+                    fake_t = self.G_S(real_s_1)
+                    recon_s = self.G_T(fake_t)
+                    fake_t_d = fake_t
+                    logits_dt_fake = self.D_T(fake_t_d)
+                loss_cyc_s = cycle_loss(recon_s, real_s_1)
 
             loss_gan_t = lsgan_generator_loss(logits_dt_fake)
-            loss_cyc_s = cycle_loss(recon_s, real_s)
             loss_s_branch = loss_gan_t + self.cfg.lambda_cyc * loss_cyc_s
             q_val_log = 0.0
             q_raw_log = 0.0
-            if self.cfg.eff_lambda_q > 0.0 and self.q_net is not None:
+            if use_full_stack_s:
                 l_q, l_q_raw = q_consistency_loss(self.q_net, recon_s, real_s, q_scale=self.q_scale)
                 loss_s_branch = loss_s_branch + self.cfg.eff_lambda_q * l_q
                 q_val_log = float(l_q.detach().item())
