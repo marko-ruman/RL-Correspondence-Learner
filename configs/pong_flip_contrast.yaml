@@ -26,11 +26,15 @@ lr_d: 0.0001
 ema_decay: 0.999
 cycle_loss_mode: mse
 lambda_cyc: 500.0
+cycle_noise_std: 0.04
+cyc_warmup_init_frac: 0.15
+cyc_warmup_steps: 2000
+use_motion_disc: true
 q_loss_type: smooth_l1
 lambda_q: 0.5
 q_warmup_start: 1500
 q_warmup_steps: 2000
-lambda_m: 2000.0
+lambda_m: 3000.0
 normalize_q_loss: true
 model_loss_norm: l2
 grad_clip: 5.0

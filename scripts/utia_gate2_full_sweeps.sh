@@ -67,9 +67,9 @@ for s in "${SEEDS[@]}"; do
     if [ "$s" -le 2 ]; then
         for norm in l1 l2 smooth_l1; do
             case "$norm" in
-                l1) lm_w="150.0" ;;
-                l2) lm_w="2000.0" ;;
-                smooth_l1) lm_w="500.0" ;;
+                l1) lm_w="200.0" ;;
+                l2) lm_w="3000.0" ;;
+                smooth_l1) lm_w="750.0" ;;
             esac
             out_dir="runs/ablation_a_norm/pong_flip_clutter/${norm}/s${s}"
             python scripts/02_train_correspondence.py \

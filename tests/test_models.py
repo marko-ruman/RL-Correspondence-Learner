@@ -34,10 +34,20 @@ def test_discriminator_and_gpu_pool():
     assert logits.shape[0] == 4 and logits.shape[1] == 1
     assert torch.isfinite(logits).all()
 
+    disc_m = SNPatchGANDiscriminator(in_channels=4, ndf=32, use_motion_stack=True)
+    x4 = torch.rand(4, 4, 84, 84)
+    logits_m = disc_m(x4)
+    assert logits_m.shape[0] == 4 and logits_m.shape[1] == 1
+    assert torch.isfinite(logits_m).all()
+
     pool = GPUImagePool(pool_size=6)
     out1 = pool.query(x)
     out2 = pool.query(torch.rand(4, 1, 84, 84))
     assert out1.shape == x.shape and out2.shape == x.shape
+
+    pool4 = GPUImagePool(pool_size=6)
+    out4 = pool4.query(x4)
+    assert out4.shape == x4.shape
 
 
 def test_model_ema_updates():

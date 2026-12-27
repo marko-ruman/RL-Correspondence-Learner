@@ -156,9 +156,10 @@ def compute_translation_diagnostics(
     orientation_correct = 1.0
     if shift_type in ("pong_flip_contrast", "pong_flip_clutter"):
         cl_flip = flip_pong_playfield(cl)
-        a = tr[:, 14:78].reshape(-1)
-        b_ok = cl[:, 14:78].reshape(-1)
-        b_fl = cl_flip[:, 14:78].reshape(-1)
+        # Interior playfield rows 15:76 exclude static white border shading at row 77
+        a = tr[:, 15:76].reshape(-1)
+        b_ok = cl[:, 15:76].reshape(-1)
+        b_fl = cl_flip[:, 15:76].reshape(-1)
         std_a = float(np.std(a))
         std_ok = float(np.std(b_ok))
         a_c = a - a.mean()

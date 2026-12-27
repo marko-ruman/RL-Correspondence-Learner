@@ -31,6 +31,8 @@ def main() -> None:
     parser.add_argument("--grad-accum-steps", type=int, default=None)
     parser.add_argument("--no-grad-checkpointing", action="store_true")
     parser.add_argument("--cycle-loss-mode", type=str, default=None, choices=["l1", "mse", "hybrid"])
+    parser.add_argument("--cycle-noise-std", type=float, default=None)
+    parser.add_argument("--no-motion-disc", action="store_true")
     parser.add_argument("--q-loss-type", type=str, default=None, choices=["l1", "l2", "smooth_l1"])
     parser.add_argument("--q-warmup-start", type=int, default=None)
     parser.add_argument("--q-warmup-steps", type=int, default=None)
@@ -50,6 +52,10 @@ def main() -> None:
     bench = cfg["benchmark_name"]
     norm_mode = args.model_loss_norm or cfg.get("model_loss_norm", "l2")
     cyc_mode = args.cycle_loss_mode or cfg.get("cycle_loss_mode", "mse")
+    cyc_noise = float(args.cycle_noise_std if args.cycle_noise_std is not None else cfg.get("cycle_noise_std", 0.04))
+    cyc_w_init = float(cfg.get("cyc_warmup_init_frac", 1.0))
+    cyc_w_steps = int(cfg.get("cyc_warmup_steps", 0))
+    use_motion_disc = False if args.no_motion_disc else bool(cfg.get("use_motion_disc", True))
     q_lt = args.q_loss_type or cfg.get("q_loss_type", "smooth_l1")
     q_ws = int(args.q_warmup_start if args.q_warmup_start is not None else cfg.get("q_warmup_start", 1500))
     q_wst = int(args.q_warmup_steps if args.q_warmup_steps is not None else cfg.get("q_warmup_steps", 2000))
@@ -102,6 +108,10 @@ def main() -> None:
         ema_decay=float(cfg["ema_decay"]),
         cycle_loss_mode=cyc_mode,
         lambda_cyc=float(args.lambda_cyc if args.lambda_cyc is not None else cfg["lambda_cyc"]),
+        cycle_noise_std=cyc_noise,
+        cyc_warmup_init_frac=cyc_w_init,
+        cyc_warmup_steps=cyc_w_steps,
+        use_motion_disc=use_motion_disc,
         lambda_q=float(args.lambda_q if args.lambda_q is not None else cfg["lambda_q"]),
         q_loss_type=q_lt,
         q_warmup_start=q_ws,

@@ -64,6 +64,10 @@ class TrainConfig:
     ema_decay: float = 0.999
     cycle_loss_mode: str = "mse"
     lambda_cyc: float = 500.0
+    cycle_noise_std: float = 0.04
+    cyc_warmup_init_frac: float = 1.0
+    cyc_warmup_steps: int = 0
+    use_motion_disc: bool = True
     lambda_q: float = 0.5
     q_loss_type: str = "smooth_l1"
     q_warmup_start: int = 1500
@@ -172,8 +176,13 @@ class RLCycleGANTrainer:
             base_channels=cfg.base_channels,
             use_grad_checkpointing=cfg.use_grad_checkpointing,
         ).to(device)
-        self.D_S = SNPatchGANDiscriminator(in_channels=1, ndf=cfg.ndf).to(device)
-        self.D_T = SNPatchGANDiscriminator(in_channels=1, ndf=cfg.ndf).to(device)
+        d_in_ch = 4 if cfg.use_motion_disc else 1
+        self.D_S = SNPatchGANDiscriminator(
+            in_channels=d_in_ch, ndf=cfg.ndf, use_motion_stack=cfg.use_motion_disc
+        ).to(device)
+        self.D_T = SNPatchGANDiscriminator(
+            in_channels=d_in_ch, ndf=cfg.ndf, use_motion_stack=cfg.use_motion_disc
+        ).to(device)
 
         self.G_T_ema = ModelEMA(self.G_T, decay=cfg.ema_decay)
         self.G_S_ema = ModelEMA(self.G_S, decay=cfg.ema_decay)
@@ -208,6 +217,21 @@ class RLCycleGANTrainer:
             return target
         frac = min(1.0, (step - self.cfg.q_warmup_start) / float(self.cfg.q_warmup_steps))
         return target * frac
+
+    def current_lambda_cyc(self, step: int) -> float:
+        """Linearly ramp lambda_cyc so L_M can break orientation symmetry early on."""
+        if self.cfg.cyc_warmup_steps <= 0 or step >= self.cfg.cyc_warmup_steps:
+            return float(self.cfg.lambda_cyc)
+        progress = max(0, step - 1) / float(self.cfg.cyc_warmup_steps)
+        frac = self.cfg.cyc_warmup_init_frac + (1.0 - self.cfg.cyc_warmup_init_frac) * progress
+        return float(self.cfg.lambda_cyc) * min(1.0, max(0.0, frac))
+
+    def _add_cycle_noise(self, x: torch.Tensor) -> torch.Tensor:
+        """Anti-steganography noise destroys invisible sub-threshold ripples before reverse G."""
+        std = float(self.cfg.cycle_noise_std)
+        if std <= 0.0:
+            return x
+        return (x + torch.randn_like(x) * std).clamp(0.0, 1.0)
 
     @torch.no_grad()
     def _estimate_q_scale(self, n_batches: int = 8) -> float:
@@ -346,6 +370,7 @@ class RLCycleGANTrainer:
         bs = self.cfg.batch_size
         accum = max(1, int(self.cfg.grad_accum_steps))
         cur_lq = self.current_lambda_q(step)
+        cur_lcyc = self.current_lambda_cyc(step)
 
         # -------------------- Generator step (split branches + grad accum) --------------------
         for p in self.D_S.parameters():
@@ -371,14 +396,16 @@ class RLCycleGANTrainer:
 
             with self._autocast_ctx():
                 fake_s, fake_s_next = self.G_T.translate_transition(real_t, real_t_next)
-                fake_s_d = _pick_random_frames(fake_s)
-                # G_S is per-frame, so 1-frame L_Cyc_T has identical expectation and is ~4x cheaper
-                recon_t = self.G_S(fake_s[:, -1:])
+                fake_s_d = fake_s if self.cfg.use_motion_disc else _pick_random_frames(fake_s)
+                # G_S is per-frame, so 1-frame L_Cyc_T has identical expectation and is ~4x cheaper;
+                # add anti-steganography noise ONLY to reverse-G cycle input (never to L_M!).
+                fake_s_cyc_in = self._add_cycle_noise(fake_s[:, -1:])
+                recon_t = self.G_S(fake_s_cyc_in)
                 logits_ds_fake = self.D_S(fake_s_d)
 
             loss_gan_s = lsgan_generator_loss(logits_ds_fake)
             loss_cyc_t = cycle_loss(recon_t, real_t[:, -1:], mode=self.cfg.cycle_loss_mode)
-            loss_t_branch = loss_gan_s + self.cfg.lambda_cyc * loss_cyc_t
+            loss_t_branch = loss_gan_s + cur_lcyc * loss_cyc_t
             m_val_log = 0.0
             if self.cfg.eff_lambda_m > 0.0 and self.world_model is not None:
                 l_m = model_dynamics_loss(
@@ -397,35 +424,42 @@ class RLCycleGANTrainer:
             else:
                 scaled_t.backward()
 
-            real_t_d = _pick_random_frames(real_t).detach()
+            real_t_d = (real_t if self.cfg.use_motion_disc else _pick_random_frames(real_t)).detach()
             fake_s_d_det = fake_s_d.detach()
 
             # Free T->S->T graph references before S->T->S forward pass
-            del fake_s, fake_s_next, recon_t, logits_ds_fake, loss_t_branch, scaled_t
+            del fake_s, fake_s_next, fake_s_cyc_in, recon_t, logits_ds_fake, loss_t_branch, scaled_t
 
             # 2. Source branch: S -> T -> S (+ L_Q)
             s_s, _, _, _, _ = self.source_sampler.sample(bs, split="train", rng=self.rng)
             real_s = self._to_float_tensor(s_s)
 
             use_full_stack_s = cur_lq > 0.0 and self.q_net is not None
-            if use_full_stack_s:
+            if use_full_stack_s or self.cfg.use_motion_disc:
                 with self._autocast_ctx():
                     fake_t = self.G_S.translate_stack(real_s)
-                    recon_s = self.G_T.translate_stack(fake_t)
-                    fake_t_d = _pick_random_frames(fake_t)
+                    fake_t_d = fake_t if self.cfg.use_motion_disc else _pick_random_frames(fake_t)
+                    if use_full_stack_s:
+                        recon_s = self.G_T.translate_stack(self._add_cycle_noise(fake_t))
+                    else:
+                        recon_s = self.G_T(self._add_cycle_noise(fake_t[:, -1:]))
                     logits_dt_fake = self.D_T(fake_t_d)
-                loss_cyc_s = cycle_loss(recon_s, real_s, mode=self.cfg.cycle_loss_mode)
+                loss_cyc_s = cycle_loss(
+                    recon_s,
+                    real_s if use_full_stack_s else real_s[:, -1:],
+                    mode=self.cfg.cycle_loss_mode,
+                )
             else:
                 real_s_1 = real_s[:, -1:]
                 with self._autocast_ctx():
                     fake_t = self.G_S(real_s_1)
-                    recon_s = self.G_T(fake_t)
+                    recon_s = self.G_T(self._add_cycle_noise(fake_t))
                     fake_t_d = fake_t
                     logits_dt_fake = self.D_T(fake_t_d)
                 loss_cyc_s = cycle_loss(recon_s, real_s_1, mode=self.cfg.cycle_loss_mode)
 
             loss_gan_t = lsgan_generator_loss(logits_dt_fake)
-            loss_s_branch = loss_gan_t + self.cfg.lambda_cyc * loss_cyc_s
+            loss_s_branch = loss_gan_t + cur_lcyc * loss_cyc_s
             q_val_log = 0.0
             q_raw_log = 0.0
             if use_full_stack_s:
@@ -442,7 +476,7 @@ class RLCycleGANTrainer:
             else:
                 scaled_s.backward()
 
-            real_s_d = _pick_random_frames(real_s).detach()
+            real_s_d = (real_s if self.cfg.use_motion_disc else _pick_random_frames(real_s)).detach()
             fake_t_d_det = fake_t_d.detach()
 
             tot_gan += float((loss_gan_s + loss_gan_t).detach().item())
@@ -452,7 +486,7 @@ class RLCycleGANTrainer:
             tot_m += m_val_log
             tot_g += (
                 float((loss_gan_s + loss_gan_t).detach().item())
-                + self.cfg.lambda_cyc * float((loss_cyc_s + loss_cyc_t).detach().item())
+                + cur_lcyc * float((loss_cyc_s + loss_cyc_t).detach().item())
                 + cur_lq * q_val_log
                 + self.cfg.eff_lambda_m * m_val_log
             )
@@ -529,6 +563,7 @@ class RLCycleGANTrainer:
             "loss_q_raw": tot_q_raw / accum,
             "loss_m": tot_m / accum,
             "loss_d": tot_d / accum,
+            "eff_lambda_cyc": cur_lcyc,
             "eff_lambda_q": cur_lq,
             "lr": float(self.opt_G.param_groups[0]["lr"]),
         }
@@ -548,7 +583,8 @@ class RLCycleGANTrainer:
 
         metrics_path = self.out_dir / "metrics.jsonl"
         q_done = (self.cfg.q_warmup_start + self.cfg.q_warmup_steps) if self.cfg.eff_lambda_q > 0.0 else 0
-        burn_in = min(self.cfg.total_steps, max(self.cfg.total_steps // 3, q_done))
+        warmup_done = max(q_done, int(self.cfg.cyc_warmup_steps))
+        burn_in = min(self.cfg.total_steps, max(self.cfg.total_steps // 3, warmup_done))
         t0 = time.time()
 
         # Fixed validation sample for consistent visual previews

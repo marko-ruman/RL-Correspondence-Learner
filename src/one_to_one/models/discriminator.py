@@ -1,4 +1,4 @@
-"""Spectral-Normalized PatchGAN Discriminator and GPU-native replay image pool."""
+"""Spectral-Normalized PatchGAN Discriminator (1-frame or 7-ch motion stack) and GPU pool."""
 
 from __future__ import annotations
 
@@ -7,13 +7,38 @@ import torch.nn as nn
 from torch.nn.utils.parametrizations import spectral_norm
 
 
+def stack_to_motion_input(stack: torch.Tensor, motion_gain: float = 5.0) -> torch.Tensor:
+    """Convert [N, 4, H, W] frames in [0, 1] -> [N, 7, H, W] (frames + scaled frame diffs).
+
+    Explicit temporal difference channels let the discriminator immediately detect
+    steganographically erased / frozen paddles and balls.
+    """
+    centered = stack * 2.0 - 1.0
+    diffs = ((stack[:, 1:] - stack[:, :-1]) * float(motion_gain)).clamp(-1.0, 1.0)
+    return torch.cat([centered, diffs], dim=1)
+
+
 class SNPatchGANDiscriminator(nn.Module):
     """PatchGAN discriminator with spectral normalization for rock-solid LSGAN training."""
 
-    def __init__(self, in_channels: int = 1, ndf: int = 64) -> None:
+    def __init__(
+        self,
+        in_channels: int = 1,
+        ndf: int = 64,
+        use_motion_stack: bool = False,
+        motion_gain: float = 5.0,
+    ) -> None:
         super().__init__()
+        self.in_channels = int(in_channels)
+        self.use_motion_stack = bool(use_motion_stack)
+        self.motion_gain = float(motion_gain)
+        eff_in_ch = (
+            self.in_channels * 2 - 1
+            if (self.use_motion_stack and self.in_channels > 1)
+            else self.in_channels
+        )
         self.net = nn.Sequential(
-            spectral_norm(nn.Conv2d(in_channels, ndf, kernel_size=4, stride=2, padding=1)),
+            spectral_norm(nn.Conv2d(eff_in_ch, ndf, kernel_size=4, stride=2, padding=1)),
             nn.LeakyReLU(0.2, inplace=True),
             spectral_norm(nn.Conv2d(ndf, ndf * 2, kernel_size=4, stride=2, padding=1)),
             nn.LeakyReLU(0.2, inplace=True),
@@ -25,8 +50,12 @@ class SNPatchGANDiscriminator(nn.Module):
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Return patch logits for single-frame [N, 1, 84, 84] or stacked inputs in [0, 1]."""
-        return self.net(x * 2.0 - 1.0)
+        """Return patch logits for single-frame [N, 1, 84, 84] or motion stack [N, 4, 84, 84] in [0, 1]."""
+        if self.use_motion_stack and x.shape[1] > 1:
+            inp = stack_to_motion_input(x, motion_gain=self.motion_gain)
+        else:
+            inp = x * 2.0 - 1.0
+        return self.net(inp)
 
 
 class GPUImagePool:

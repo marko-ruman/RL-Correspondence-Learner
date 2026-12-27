@@ -45,3 +45,10 @@ def test_orientation_diagnostic_detects_vertical_flip():
     blank = np.full((4, 84, 84), 87, dtype=np.uint8)
     assert compute_translation_diagnostics(blank, clean, "pong_flip_contrast")["orientation_correct"] == 0.0
     assert compute_translation_diagnostics(blank, clean, "pong_rot90")["orientation_correct"] == 0.0
+
+    # Upside-down paddles with identical static anti-aliased bottom wall at row 77 must score 0.0
+    clean_wall = clean.copy()
+    clean_wall[:, 77, :] = 147  # static bottom wall shading
+    flipped_same_wall = flip_pong_playfield(clean).copy()
+    flipped_same_wall[:, 77, :] = 147
+    assert compute_translation_diagnostics(flipped_same_wall, clean_wall, "pong_flip_contrast")["orientation_correct"] == 0.0
