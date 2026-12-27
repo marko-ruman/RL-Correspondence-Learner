@@ -1,0 +1,29 @@
+# Legacy reference clone
+legacy/
+
+# Python / venv
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+
+# Heavy artifacts / outputs
+runs/
+logs/
+*.pt
+*.pth
+*.npz
+*.pkl
+reports/live/
+reports/gate0_local/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

@@ -1,0 +1,132 @@
+% Drop-in LaTeX section matching thesis Chapter 2 Section "1-to-1 Transfer: RL-Specific Domain Adaptation"
+% Notation matches thesis exactly:
+%   G_S : S_T -> S_S (target to source),  G_T : S_S -> S_T (source to target)
+%   L_Cyc (L1 norm), L_Q (L2 norm), L_M (L2 norm), L_GAN (LSGAN/adversarial)
+
+\subsubsection*{Formal Analysis of Component Roles: Identifiability and Subspace Allocation}
+
+While Theorem~\ref{thm:exact_transfer} establishes exact value transfer under an ideal correspondence function $C$ (Definition~\ref{def:correspondence function}), and $\mathfrak{D}_\Phi$ (\ref{eq:mdp_divergence}) summarises the empirical objective as an architecture-dependent discrepancy, a key practical question remains: \emph{why are all four loss components ($\mathcal{L}_{GAN}$, $\mathcal{L}_{Cyc}$, $\mathcal{L}_{Q}$, $\mathcal{L}_{M}$) mathematically distinct and non-redundant?} Below we establish two structural properties in controlled continuous vector MDPs that directly explain the behaviour observed in visual domains such as Atari Pong and Breakout.
+
+\begin{prop}[Symmetry Non-Identifiability and Controllability-Based Identifiability]
+\label{prop:dynamics_identifiability}
+Let $\mathcal{M}_S$ and $\mathcal{M}_T$ be deterministic MDPs with continuous state spaces $\mathbf{S}_S, \mathbf{S}_T \subseteq \mathbb{R}^d$, identical discrete control inputs $u(a) \in \mathbb{R}^m$ ($a \in \mathbf{A}$), linear source dynamics $F_S(s, a) = A s + B u(a)$, and target observations related by an unknown orthogonal transformation and translation $s_T = O s_S + b_0$ ($O \in O(d)$, $b_0 \in \mathbb{R}^d$). Suppose the marginal source state density $p(s_S)$ and action-value function $Q_S^*(s_S, a)$ are invariant under a non-trivial symmetry subgroup $\mathcal{G} \subseteq O(d)$ (e.g.\ vertical reflection in Pong, or the dihedral group $D_4$ on an isotropic planar domain). Then:
+\begin{enumerate}
+    \item \textbf{Appearance-only non-identifiability:} For every $R \in \mathcal{G}$, the misaligned inverse pair $\tilde{G}_S(s_T) = R O^{-1}(s_T - b_0)$ and $\tilde{G}_T = \tilde{G}_S^{-1}$ yields identical global optima for all non-dynamics losses:
+    \[
+        \mathcal{L}_{GAN}(\tilde{G}_S, \tilde{G}_T) = c_{GAN}, \qquad
+        \mathcal{L}_{Cyc}(\tilde{G}_S, \tilde{G}_T) = 0, \qquad
+        \mathcal{L}_{Q}(\tilde{G}_S, \tilde{G}_T) = 0.
+    \]
+    Hence $\mathcal{L}_{GAN}$, $\mathcal{L}_{Cyc}$, and $\mathcal{L}_Q$ cannot distinguish the true correspondence $C$ from any symmetry-permuted map $R \circ C$.
+    \item \textbf{Dynamics identifiability up to $\ker(A - I)$:} Consider any affine map $G_S(s_T) = W s_T + c$. Exact satisfaction of $\mathcal{L}_M(G_S) = 0$ over all transitions $(s_{T,t}, a_t, s_{T,t+1})$ enforces
+    \[
+        W O B = B, \qquad A (W O) = (W O) A, \qquad (A - I)(W b_0 + c) = 0.
+    \]
+    If $(A, B)$ is controllable ($\operatorname{rank}[B, AB, \dots, A^{d-1}B] = d$), then $W O (A^k B) = A^k B$ for all $k \ge 0$, which uniquely forces $W = O^{-1}$. However, whenever $I$ is an eigenvalue of $A$ (e.g.\ a pure kinematic integrator $A = I$), any offset vector $c$ satisfying $W b_0 + c \in \ker(A - I)$ leaves $\mathcal{L}_M = 0$ identically; marginal distribution alignment via $\mathcal{L}_{GAN}$ is therefore required to uniquely fix the origin offset $c = -O^{-1} b_0$.
+\end{enumerate}
+\end{prop}
+
+\textit{Proof.}
+(1) Because $R \in \mathcal{G}$ preserves $p(s_S)$, the pushforward of $p(s_T)$ under $\tilde{G}_S = R \circ C$ equals $p(s_S)$, so the optimal discriminator attains $c_{GAN}$. Since $\tilde{G}_T = \tilde{G}_S^{-1}$, both cycle errors vanish identically, making $\mathcal{L}_{Cyc} = 0$ and $\mathcal{L}_Q = 0$.
+(2) Substituting $s_{T,t+1} = O(A s_{S,t} + B u(a_t)) + b_0$ into $F_S(G_S(s_{T,t}), a_t) - G_S(s_{T,t+1}) = 0$ yields
+\[
+    (A W O - W O A) s_{S,t} + (B - W O B) u(a_t) + (A - I)(W b_0 + c) = 0.
+\]
+As $(s_{S,t}, u(a_t))$ spans $\mathbb{R}^d \times \operatorname{span}\{u(a)\}$, each coefficient must vanish independently. By induction on $k$, $W O (A^k B) = A^k (W O B) = A^k B$; controllability implies the columns of $[B, AB, \dots, A^{d-1}B]$ span $\mathbb{R}^d$, hence $W O = I$ and $W = O^{-1}$. Finally, $(A - I)(W b_0 + c) = 0$ leaves any component of $W b_0 + c$ in $\ker(A - I)$ unconstrained by $\mathcal{L}_M$ alone. $\square$
+
+\begin{prop}[Finite-Capacity Value-Weighted Subspace Projection of $\mathcal{L}_Q$]
+\label{prop:q_subspace_projection}
+Decompose the source state as $s_S = (s_{\mathrm{core}}, s_{\mathrm{nuis}}) \in \mathbb{R}^{d_{\mathrm{core}} + d_{\mathrm{nuis}}}$, where $s_{\mathrm{nuis}}$ consists of high-variance, task-irrelevant nuisance coordinates satisfying $\nabla_{s_{\mathrm{nuis}}} Q_S^*(s_S, a) \equiv 0$ for all $a \in \mathbf{A}$. Let $\epsilon(s_S) := G_S(G_T(s_S)) - s_S$ denote the cycle-reconstruction error induced by a finite-capacity generator pair $(G_S, G_T) \in \mathcal{G}_\Phi$ (e.g.\ a bottleneck with latent dimension $m < d$). By first-order Taylor expansion around $s_S$,
+\begin{equation}
+\label{eq:q_loss_taylor}
+    \mathcal{L}_Q(G_S, G_T)
+    = \mathbb{E}_{s_S, a}\!\left[ \left| Q_S^*(s_S + \epsilon(s_S), a) - Q_S^*(s_S, a) \right|^2 \right]
+    \approx \mathbb{E}_{s_S, a}\!\left[ \left( \nabla_{s_{\mathrm{core}}} Q_S^*(s_S, a)^\top \epsilon_{\mathrm{core}}(s_S) \right)^2 \right].
+\end{equation}
+\end{prop}
+
+Proposition~\ref{prop:q_subspace_projection} reconciles the theoretical limit of condition~(\ref{eq: Q_S identity}) with practical finite-capacity optimisation: at exact cycle reconstruction ($\epsilon \equiv 0$), $\mathcal{L}_Q$ vanishes identically and provides no standalone guarantee of reward equivalence. Under any finite-capacity bottleneck ($\epsilon \neq 0$) in the presence of high-variance nuisance clutter, however, $\mathcal{L}_{Cyc}$ weights all $d$ coordinates equally, allowing nuisance error to dominate the gradient. In contrast, (\ref{eq:q_loss_taylor}) shows that $\mathcal{L}_Q$ acts as a \emph{value-Jacobian-weighted capacity allocator}: in any realistic finite-capacity bottleneck where clutter prevents exact reconstruction ($\epsilon \neq 0$), $\mathcal{L}_Q$ never vanishes, assigning zero gradient weight to $s_{\mathrm{nuis}}$ and forcing the bottleneck to preserve the low-energy, decision-critical subspace $s_{\mathrm{core}}$ (the $2$-D coordinates in CPU, or the small $2\times 2$ ball and paddles under textured background clutter in Atari) rather than wasting capacity on high-variance background clutter. We therefore frame $\mathcal{L}_Q$ honestly as a regulariser, not a standalone proof of reward equivalence.
+
+\begin{table}[!ht]
+\centering
+\small
+\caption{Distinct mathematical role and failure mode of each term in (\ref{eq:total_loss}).}
+\label{tab:four_loss_roles}
+\begin{tabular}{lp{4.7cm}p{5.2cm}}
+\hline
+\textbf{Term} & \textbf{Primary Mathematical Role} & \textbf{Failure Mode When Removed} \\
+\hline
+$\mathcal{L}_{GAN}$ & Marginal support alignment (fixes $\ker(A-I)$ origin shifts) & Origin/offset drift (high variance even when orientation is right) \\
+$\mathcal{L}_{Cyc}$ & Structural reversibility ($G_T \approx G_S^{-1}$) across domains & Non-invertible mappings; higher cycle error and return variance \\
+$\mathcal{L}_{Q}$ & Value-Jacobian-weighted projection onto $s_{\mathrm{core}}$ & Finite bottleneck spends capacity on clutter; degraded core precision \\
+$\mathcal{L}_{M}$ & Controllability-based symmetry breaking (Prop.~\ref{prop:dynamics_identifiability}) & Symmetry collapse (wrong $D_4$/flip orientation; worse than random) \\
+\hline
+\end{tabular}
+\end{table}
+
+\subsection{Controlled Exact-Oracle Verification in Continuous Vector MDPs}
+\label{sec:cpu_exact_oracle}
+
+To test Propositions~\ref{prop:dynamics_identifiability}--\ref{prop:q_subspace_projection} without confounding errors from deep $Q$-learning or learned neural world models---and to substantiate the framework's applicability beyond image inputs---we evaluate \textsc{PlanarControl-SymClutter} ($s = (s_{\mathrm{core}}, s_{\mathrm{nuis}}) \in \mathbb{R}^{2+14}$ with $9$ discrete actions $u(a) \in \{-1,0,+1\}^2$, step size $\beta=0.15$, discount $\gamma=0.95$, action cost $c_u=0.001$, and nuisance decay $\rho_S=0.90$). Here both the forward model $F_S$ and the optimal action-value function $Q_S^*$ (solved analytically via the discrete algebraic Riccati equation, exact Lipschitz constant $K=3.659$) are \emph{neural-network-free} and exact. The target domain applies a reflection-rotation $O = \bigl(\begin{smallmatrix}0 & -1\\-1 & 0\end{smallmatrix}\bigr) \in D_4$ ($\det O = -1$) with a large origin shift $b_0=(0.80, -0.70)$ to $s_{\mathrm{core}}$, and a fixed orthogonal mixing $U \in O(14)$ with amplified variance ($\sigma_T=1.50$ vs.\ $\sigma_S=0.60$) and random offset $b_{\mathrm{nuis}}$ to $s_{\mathrm{nuis}}$.
+
+Both generators $G_S$ and $G_T$ are unconstrained bottleneck MLPs ($\mathrm{dim}=16 \to 48 \to \mathbf{4} \to 48 \to 16$, no hardcoded rotation/flip layer, no residual skip), trained across $10$ independent seeds for $1{,}000$ steps with identical loss weights ($\lambda_{Cyc}=2.0$, $\lambda_Q=2.0$, $\lambda_M=25.0$) and strictly unsupervised checkpoint selection on a held-out chronological $10\%$ validation split. Reference closed-loop returns over $40$ episodes (horizon $25$) are: \textbf{Oracle $= -0.119$}, \textbf{Random $= -3.733$}, and \textbf{Direct $Q_S$ (no translation) $= -8.997$}.
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=\linewidth]{figures/cpu_suite/fig1_analytic_landscapes.png}
+  \caption{\label{fig:cpu_landscapes} Zero-neural-network analytic verification of Propositions~\ref{prop:dynamics_identifiability} and~\ref{prop:q_subspace_projection}. \textbf{A:} Over candidate orthogonal transformations $(\theta, \det)$, $\mathcal{L}_{Cyc}$, $\mathcal{L}_Q$, and moment-level $\mathcal{L}_{GAN}$ are flat across symmetries, whereas $\mathcal{L}_M$ exhibits a single unique global minimum at the true orientation ($\theta=0^\circ$, $\det=+1$). \textbf{B:} Under perturbations of norm $\|\epsilon\|$, $\mathcal{L}_Q$ responds strictly to $s_{\mathrm{core}}$ and remains identically zero on the $14$-D nuisance subspace $s_{\mathrm{nuis}}$, while $\mathcal{L}_{Cyc}$ and $\mathcal{L}_M$ incur substantial penalty on $s_{\mathrm{nuis}}$.}
+\end{figure}
+
+\begin{table}[!ht]
+\centering
+\small
+\caption{7-way loss ablation on \textsc{PlanarControl-SymClutter} ($10$ seeds, IQM with $95\%$ bootstrap CI). \textbf{Oracle} $=-0.119$, \textbf{Random} $=-3.733$, \textbf{Direct $Q_S$} $=-8.997$.}
+\label{tab:cpu_ablation}
+\begin{tabular}{lccccc}
+\hline
+\textbf{Ablation} & \textbf{Target Return (IQM [95\% CI])} & \textbf{$D_4$ Orient.} & \textbf{Core MSE (IQM [95\% CI])} & \textbf{Act.\ Agr.} & \textbf{Val.\ $\mathcal{L}_{Cyc}$} \\
+\hline
+\texttt{gan\_only} & $-7.409$ $[-8.369, -5.673]$ & $0.0\%$ & $0.31289$ $[0.22900, 0.46487]$ & $11.5\%$ & $1.938$ \\
+\texttt{cyclegan} & $-4.422$ $[-5.109, -3.813]$ & $10.0\%$ & $0.17673$ $[0.16900, 0.18492]$ & $6.5\%$ & $1.454$ \\
+\texttt{q\_only} & $-7.057$ $[-7.409, -6.635]$ & $10.0\%$ & $0.30682$ $[0.27647, 0.34031]$ & $12.5\%$ & $1.462$ \\
+\texttt{m\_only} & $-1.017$ $[-1.529, -0.842]$ & $100.0\%$ & $0.17525$ $[0.15943, 0.25347]$ & $40.1\%$ & $1.487$ \\
+\texttt{no\_gan} & $-1.207$ $[-1.984, -0.716]$ & $100.0\%$ & $0.19103$ $[0.12782, 0.24664]$ & $38.2\%$ & $1.465$ \\
+\texttt{no\_cyc} & $-0.564$ $[-1.077, -0.455]$ & $100.0\%$ & $0.06976$ $[0.04562, 0.11232]$ & $53.5\%$ & $1.714$ \\
+\texttt{full} (All 4) & $-0.667$ $[-0.704, -0.588]$ & $100.0\%$ & $0.10531$ $[0.09398, 0.11863]$ & $41.6\%$ & $1.501$ \\
+\hline
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:cpu_ablation} and Figures~\ref{fig:cpu_ablation}--\ref{fig:cpu_trajs} expose each loss term's distinct contribution cleanly:
+\begin{itemize}
+    \item \textbf{Necessity of $\mathcal{L}_M$:} Every configuration without $\mathcal{L}_M$ (\texttt{gan\_only}, \texttt{cyclegan}, \texttt{q\_only}) suffers severe symmetry collapse ($0$--$10\%$ $D_4$ orientation accuracy) and performs worse than a random policy ($-4.422$ to $-7.409$ vs.\ $-3.733$). Adding $\mathcal{L}_M$ raises orientation accuracy immediately to $100.0\%$ across all $40/40$ runs.
+    \item \textbf{Necessity of $\mathcal{L}_Q$:} Removing $\mathcal{L}_Q$ (\texttt{m\_only} vs.\ \texttt{full}) increases control-core MSE by $66\%$ ($0.10531 \to 0.17525$) and degrades closed-loop return ($-0.667 \to -1.017$, with non-overlapping $95\%$ CIs), confirming Proposition~\ref{prop:q_subspace_projection}: under a $4$-D bottleneck, $\mathcal{L}_Q$ protects $s_{\mathrm{core}}$ from being crowded out by $14$-D clutter.
+    \item \textbf{Necessity of $\mathcal{L}_{GAN}$:} Removing $\mathcal{L}_{GAN}$ (\texttt{no\_gan} vs.\ \texttt{full}) preserves $100\%$ orientation accuracy (as predicted by Proposition~\ref{prop:dynamics_identifiability}) yet increases core MSE by $81\%$ ($0.10531 \to 0.19103$) and widens the return CI by nearly $11\times$ ($[-1.984, -0.716]$ vs.\ $[-0.704, -0.588]$), confirming that a pure integrator ($A=I$) leaves the origin shift $b_0$ unidentifiable without marginal distribution matching.
+    \item \textbf{Role and trade-off of $\mathcal{L}_{Cyc}$:} We report honestly that on this fixed $4$-D bottleneck, \texttt{no\_cyc} achieves a slightly better point estimate ($-0.564$, core MSE $0.06976$) than \texttt{full} ($-0.667$, core MSE $0.10531$), because cycle consistency forces the narrow bottleneck to spend capacity on reconstructing the task-irrelevant $14$-D nuisance coordinates. However, removing $\mathcal{L}_{Cyc}$ degrades round-trip reversibility (validation $\mathcal{L}_{Cyc}$ rises from $1.501$ to $1.714$) and inflates return CI width by $5.4\times$ ($0.622$ vs.\ $0.116$), making \texttt{full} markedly more consistent across seeds.
+\end{itemize}
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=\linewidth]{figures/cpu_suite/fig2_ablation_bars.png}
+  \caption{\label{fig:cpu_ablation} 10-seed IQM ablation results on \textsc{PlanarControl-SymClutter} ($95\%$ bootstrap CIs). \textbf{A:} Closed-loop zero-shot target return. \textbf{B:} $D_4$ symmetry resolution accuracy. \textbf{C:} Control-core alignment MSE (log scale).}
+\end{figure}
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=.92\linewidth]{figures/cpu_suite/fig3_trajectories_2d.png}
+  \caption{\label{fig:cpu_trajs} Canonical core-space closed-loop trajectories (seed $0$, start$=$dot, end$=$cross, goal$=$star). \texttt{full} drives all trajectories cleanly to the origin; \texttt{m\_only} exhibits zig-zagging due to lost core precision; \texttt{no\_gan} retains orientation but jitters around the offset origin; \texttt{q\_only} and \texttt{cyclegan} diverge under incorrect $D_4$ symmetry.}
+\end{figure}
+
+\paragraph{Targeted Diagnostics: Error Norms, Support Mismatch, and Value Error.}
+Three additional $5$-seed sweeps address methodological questions raised on the error norm, replay mismatch, and theoretical bounds (Figure~\ref{fig:cpu_sweeps}):
+\begin{enumerate}
+    \item \textbf{$L_1$ vs.\ $L_2$ norm in $\mathcal{L}_M$:} On clean target transitions, $L_2$ attains a tighter closed-loop return IQM ($-0.772$ $[-0.957, -0.590]$ vs.\ $-0.923$ $[-1.406, -0.467]$ for $L_1$), supporting the thesis's Gaussian/smooth-dynamics argument. Under $10\%$ sparse heavy-tailed transition outliers (magnitude $4.0$, analogous to unmodelled clutter or glitch frames), however, $L_1$ strongly outperforms $L_2$: return $-3.282$ vs.\ $-5.382$, core MSE $0.16182$ vs.\ $0.21638$, and $D_4$ orientation accuracy $60\%$ vs.\ $20\%$. Thus $L_2$ is preferable for clean smooth physics, whereas $L_1$ (or Huber) is more robust under sparse outliers.
+    \item \textbf{Expert vs.\ random support mismatch:} Shrinking the source sampling radius $r_S \in \{0.10, 0.20, 0.30, 0.40, 0.50\}$ against a fixed random target radius $r_T=0.50$ preserves $100\%$ orientation accuracy across all five settings and strong returns ($-0.638$ to $-0.857$; widest CI $[-1.610, -0.334]$ at the most extreme mismatch $r_S=0.10$). Dynamics consistency $\mathcal{L}_M$ mitigates severe support mismatch by anchoring transitions globally across the target buffer, though severe contraction increases seed variance.
+    \item \textbf{Empirical relation to $V^* - V^\pi$ and the $2K\delta < \Delta(s_T)$ condition:} Plotting true value suboptimality against unsupervised discrepancy $\mathcal{L}_M + \mathcal{L}_Q$ across all $70$ runs (Figure~\ref{fig:cpu_sweeps}C) confirms a strong positive cluster separation between dynamics-aligned and misaligned runs, while transparently showing that the uniform worst-case Lipschitz condition $2K\delta < \Delta(s_T)$ ($K=3.659$) is conservative: almost no learned run satisfies it strictly ($0.0$--$0.2\%$), yet \texttt{full} still recovers $84.8\%$ of the performance gap between random ($-3.733$) and oracle ($-0.119$) control (and $93.8\%$ relative to direct $Q_S$ transfer at $-8.997$).
+\end{enumerate}
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=\linewidth]{figures/cpu_suite/fig4_reviewer_sweeps_q2_q3_q4.png}
+  \caption{\label{fig:cpu_sweeps} Targeted diagnostic sweeps on \textsc{PlanarControl-SymClutter}. \textbf{A:} $L_1$ vs.\ $L_2$ norm in $\mathcal{L}_M$ under clean vs.\ $10\%$ sparse outlier transitions ($5$ seeds). \textbf{B:} Expert-to-random source support mismatch ($r_S$ vs.\ $r_T=0.50$, $5$ seeds). \textbf{C:} Empirical correlation between unsupervised discrepancy ($\mathcal{L}_M + \mathcal{L}_Q$) and true value suboptimality $V^* - V^\pi$ across all $70$ ablation runs.}
+\end{figure}

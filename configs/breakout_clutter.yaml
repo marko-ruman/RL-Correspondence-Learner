@@ -1,0 +1,50 @@
+benchmark_name: breakout_clutter
+game: breakout
+env_id: BreakoutNoFrameskip-v4
+shift_type: breakout_clutter
+shift_kwargs:
+  rows_start: 14
+  rows_end: 84
+  cols_start: 4
+  cols_end: 80
+  bg_threshold: 10
+  clutter_min: 30.0
+  clutter_max: 105.0
+  fg_scale: 0.85
+  fg_offset: 95.0
+  drift_vx: 0.18
+  drift_vy: 0.12
+
+source_q_path: ../N-to-1/runs/atari_sources/breakout/q_best.pt
+source_wm_path: ../N-to-1/runs/atari_wms/breakout/world_model.pt
+source_replay_path: ../N-to-1/runs/atari_sources/breakout/replay.npz
+source_explore_replay_path: ../N-to-1/runs/atari_sources/breakout/replay_explore.npz
+
+target_collect_steps: 20000
+target_collect_policy: random
+val_fraction: 0.10
+
+gan_steps: 30000
+batch_size: 16
+grad_accum_steps: 2
+use_grad_checkpointing: true
+lr_g: 0.0002
+lr_d: 0.0002
+ema_decay: 0.999
+lambda_cyc: 10.0
+lambda_q: 1.0
+lambda_m: 10.0
+normalize_q_loss: true
+model_loss_norm: l1
+grad_clip: 5.0
+pool_size: 64
+eval_every: 2000
+eval_episodes: 20
+
+finetune_steps: 600000
+finetune_eval_every: 25000
+finetune_eval_episodes: 10
+finetune_threshold_raw: 25.0
+scratch_eps_start: 1.0
+finetune_eps_start: 0.15
+eps_end: 0.02
