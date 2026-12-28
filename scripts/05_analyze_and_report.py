@@ -60,7 +60,7 @@ def main() -> None:
     out_md = Path(args.out_md)
     ensure_dir(out_md.parent)
 
-    benchmarks = ["pong_flip_contrast", "breakout_clutter", "pong_clutter_contrast", "pong_flip_clutter", "pong_rot90"]
+    benchmarks = ["breakout_clutter", "pong_clutter_contrast", "pong_flip_clutter", "pong_flip_contrast", "pong_rot90"]
     gan_methods = ["cyclegan", "q_only", "m_only", "full"]
     ft_methods = ["scratch", "naive_finetune", "cyclegan", "q_only", "m_only", "full"]
 
@@ -78,11 +78,25 @@ def main() -> None:
     bar_data: dict[str, dict[str, dict[str, float]]] = {}
     for bench in benchmarks:
         cfg = load_yaml_config(ROOT / f"configs/{bench}.yaml")
-        lines.append(f"### `{bench}` (`|M_T| = {cfg['target_collect_steps']:,}` steps, `λ_Cyc = {cfg['lambda_cyc']}`)")
-        lines.append("")
-        lines.append("| Method | Seeds | Zero-Shot Return | Orientation Acc | Ball MSE | PSNR (dB) |")
-        lines.append("|---|---:|---|---|---|---|")
+        has_any = False
+        table_rows: list[str] = []
         bar_data[bench] = {}
+
+        dqs_files = sorted((runs_dir / "zeroshot" / bench).glob("direct_qs_s*.json")) if (runs_dir / "zeroshot" / bench).exists() else []
+        if dqs_files:
+            ddata = [d for d in (_load_json(p) for p in dqs_files) if isinstance(d, dict)]
+            if ddata:
+                has_any = True
+                rets = [d["mean_raw_return"] for d in ddata]
+                orients = [d["orientation_accuracy"] for d in ddata if not np.isnan(d["orientation_accuracy"])]
+                bmses = [d["ball_mse"] for d in ddata if not np.isnan(d["ball_mse"])]
+                psnrs = [d["psnr_clean"] for d in ddata if not np.isnan(d["psnr_clean"])]
+                table_rows.append(
+                    f"| `direct_qs` (no G_T) | {len(ddata)} | {_fmt_ci(bootstrap_ci(rets, stat_fn='iqm'))} | "
+                    f"{_fmt_ci(bootstrap_ci(orients, 'mean')) if orients else 'n/a'} | "
+                    f"{_fmt_ci(bootstrap_ci(bmses, 'mean'), '.5f') if bmses else 'n/a'} | "
+                    f"{_fmt_ci(bootstrap_ci(psnrs, 'mean')) if psnrs else 'n/a'} |"
+                )
 
         for m in gan_methods:
             evals = sorted((runs_dir / "corr" / bench / m).glob("s*/zeroshot_eval.json")) if (runs_dir / "corr" / bench / m).exists() else []
@@ -90,13 +104,16 @@ def main() -> None:
                 continue
             data = [_load_json(p) for p in evals]
             data = [d for d in data if isinstance(d, dict)]
+            if not data:
+                continue
+            has_any = True
             rets = [d["mean_raw_return"] for d in data]
             orients = [d["orientation_accuracy"] for d in data if not np.isnan(d["orientation_accuracy"])]
             bmses = [d["ball_mse"] for d in data if not np.isnan(d["ball_mse"])]
             psnrs = [d["psnr_clean"] for d in data if not np.isnan(d["psnr_clean"])]
             ci_r = bootstrap_ci(rets, stat_fn="iqm")
             bar_data[bench][m] = ci_r
-            lines.append(
+            table_rows.append(
                 f"| `{m}` | {len(data)} | {_fmt_ci(ci_r)} | "
                 f"{_fmt_ci(bootstrap_ci(orients, 'mean')) if orients else 'n/a'} | "
                 f"{_fmt_ci(bootstrap_ci(bmses, 'mean'), '.5f') if bmses else 'n/a'} | "
@@ -107,11 +124,20 @@ def main() -> None:
         if oracle_files:
             odata = [_load_json(p) for p in oracle_files]
             odata = [d for d in odata if isinstance(d, dict)]
-            oret = [d["mean_raw_return"] for d in odata]
-            ci_o = bootstrap_ci(oret, stat_fn="iqm")
-            bar_data[bench]["oracle"] = ci_o
-            lines.append(f"| `oracle` (ceiling) | {len(odata)} | {_fmt_ci(ci_o)} | 1.00 | 0.00000 | inf |")
-        lines.append("")
+            if odata:
+                has_any = True
+                oret = [d["mean_raw_return"] for d in odata]
+                ci_o = bootstrap_ci(oret, stat_fn="iqm")
+                bar_data[bench]["oracle"] = ci_o
+                table_rows.append(f"| `oracle` (ceiling) | {len(odata)} | {_fmt_ci(ci_o)} | 1.00 | 0.00000 | inf |")
+
+        if has_any:
+            lines.append(f"### `{bench}` (`|M_T| = {cfg['target_collect_steps']:,}` steps, `λ_Cyc = {cfg['lambda_cyc']}`)")
+            lines.append("")
+            lines.append("| Method | Seeds | Zero-Shot Return | Orientation Acc | Ball MSE | PSNR (dB) |")
+            lines.append("|---|---:|---|---|---|---|")
+            lines.extend(table_rows)
+            lines.append("")
 
     if any(bar_data[b] for b in bar_data):
         non_empty = {b: v for b, v in bar_data.items() if v}
@@ -176,23 +202,28 @@ def main() -> None:
                 x_offset_marker=x_off,
             )
 
+    abl_a_bench = "breakout_clutter" if (runs_dir / "ablation_a_norm" / "breakout_clutter").exists() else "pong_flip_clutter"
     lines.extend([
         "## 3. Targeted Reviewer Ablations",
         "",
-        "### Ablation A — `L1` vs `L2` vs `SmoothL1` on `L_M` (Novotný Q2)",
+        f"### Ablation A — `L1` vs `L2` vs `SmoothL1` on `L_M` (Novotný Q2, `{abl_a_bench}`)",
         "",
-        "| Norm | Seeds | Zero-Shot Return | Orientation Acc | Ball MSE |",
-        "|---|---:|---|---|---|",
+        "| Norm | Seeds | Zero-Shot Return | Ball MSE | Ball Recall | PSNR (dB) |",
+        "|---|---:|---|---|---|---|",
     ])
     for norm in ("l1", "l2", "smooth_l1"):
-        pdir = runs_dir / "ablation_a_norm" / "pong_flip_clutter" / norm
+        pdir = runs_dir / "ablation_a_norm" / abl_a_bench / norm
         evals = sorted(pdir.glob("s*/zeroshot_eval.json")) if pdir.exists() else []
         if evals:
             data = [d for d in (_load_json(p) for p in evals) if isinstance(d, dict)]
+            bmses = [d["ball_mse"] for d in data if not np.isnan(d["ball_mse"])]
+            brecs = [d["ball_recall"] for d in data if not np.isnan(d.get("ball_recall", float("nan")))]
+            psnrs = [d["psnr_clean"] for d in data if not np.isnan(d["psnr_clean"])]
             lines.append(
                 f"| `{norm}` | {len(data)} | {_fmt_ci(bootstrap_ci([d['mean_raw_return'] for d in data], 'iqm'))} | "
-                f"{_fmt_ci(bootstrap_ci([d['orientation_accuracy'] for d in data], 'mean'))} | "
-                f"{_fmt_ci(bootstrap_ci([d['ball_mse'] for d in data if not np.isnan(d['ball_mse'])], 'mean'), '.5f')} |"
+                f"{_fmt_ci(bootstrap_ci(bmses, 'mean'), '.5f') if bmses else 'n/a'} | "
+                f"{_fmt_ci(bootstrap_ci(brecs, 'mean')) if brecs else 'n/a'} | "
+                f"{_fmt_ci(bootstrap_ci(psnrs, 'mean')) if psnrs else 'n/a'} |"
             )
 
     lines.extend([
