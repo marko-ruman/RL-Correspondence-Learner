@@ -40,33 +40,43 @@ eval_if_missing() {
 
 echo "=== Gate 2 Full Sweeps on GPU ${GPU_ID} | seeds: ${SEEDS[*]} ==="
 
-# 1. Main 5-seed benchmarks: zero-shot + target fine-tuning (incl. |M_T| offset)
+# 1A. Main 5-seed benchmarks: GAN training + zero-shot evaluation first
 for s in "${SEEDS[@]}"; do
     for b in "${MAIN_BENCHES[@]}"; do
         cfg="configs/${b}.yaml"
-        echo "--- [Main] ${b} | seed=${s} ---"
+        echo "--- [Main 1A: GANs + zero-shot] ${b} | seed=${s} ---"
         python scripts/01_collect_target_data.py --config "$cfg" --seed "$s"
 
         if [ ! -f "runs/zeroshot/${b}/direct_qs_s${s}.json" ]; then
             python scripts/03_eval_zeroshot.py --config "$cfg" --direct-qs --seed "$s" --device cuda
         fi
 
-        python scripts/04_train_target_dqn.py --config "$cfg" --mode scratch --seed "$s" --skip-if-done --device cuda
-        python scripts/04_train_target_dqn.py --config "$cfg" --mode naive_finetune --seed "$s" --skip-if-done --device cuda
-
         for m in "${METHODS[@]}"; do
             python scripts/02_train_correspondence.py \
                 --config "$cfg" --method "$m" --seed "$s" \
                 --skip-if-done --resume --device cuda
             eval_if_missing "$cfg" "runs/corr/${b}/${m}/s${s}/best_unsup.pt" "$s"
-            python scripts/04_train_target_dqn.py \
-                --config "$cfg" --mode transfer_finetune --method "$m" \
-                --seed "$s" --skip-if-done --device cuda
         done
 
         if [ "$s" -eq 0 ]; then
             python scripts/03_eval_zeroshot.py --config "$cfg" --build-grid --seed 0 --device cuda
         fi
+    done
+done
+
+# 1B. Main 5-seed benchmarks: DQN baselines + transfer fine-tuning (incl. |M_T| offset)
+for s in "${SEEDS[@]}"; do
+    for b in "${MAIN_BENCHES[@]}"; do
+        cfg="configs/${b}.yaml"
+        echo "--- [Main 1B: Target DQN + transfer fine-tune] ${b} | seed=${s} ---"
+        python scripts/04_train_target_dqn.py --config "$cfg" --mode scratch --seed "$s" --skip-if-done --device cuda
+        python scripts/04_train_target_dqn.py --config "$cfg" --mode naive_finetune --seed "$s" --skip-if-done --device cuda
+
+        for m in "${METHODS[@]}"; do
+            python scripts/04_train_target_dqn.py \
+                --config "$cfg" --mode transfer_finetune --method "$m" \
+                --seed "$s" --skip-if-done --device cuda
+        done
     done
 done
 

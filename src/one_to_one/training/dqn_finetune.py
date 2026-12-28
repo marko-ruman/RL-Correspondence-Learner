@@ -98,15 +98,15 @@ def run_target_dqn(
 
     is_transfer = mode == "transfer_finetune"
     eff_learning_starts = int(
-        learning_starts if learning_starts is not None else (25_000 if is_transfer else 10_000)
+        learning_starts if learning_starts is not None else (20_000 if is_transfer else 10_000)
     )
-    eff_lr = float(lr if lr is not None else (3e-5 if is_transfer else 1e-4))
+    eff_lr = float(lr if lr is not None else (5e-5 if is_transfer else 1e-4))
     eff_target_update_freq = int(
-        target_update_freq if target_update_freq is not None else (1000 if is_transfer else 250)
+        target_update_freq if target_update_freq is not None else (500 if is_transfer else 250)
     )
     eff_loss_type = str(loss_type if loss_type is not None else ("huber" if is_transfer else "mse"))
     eff_freeze_conv_until = int(
-        freeze_conv_until if freeze_conv_until is not None else (50_000 if is_transfer else 0)
+        freeze_conv_until if freeze_conv_until is not None else (40_000 if is_transfer else 0)
     )
 
     dev = torch.device(device)
@@ -120,7 +120,7 @@ def run_target_dqn(
         shift_kwargs=shift_kwargs,
         seed=seed,
         clip_rewards=True,
-        episodic_life=False,
+        episodic_life=True,
         return_clean_info=False,
     )
     base_eval_env = make_shifted_atari_env(
@@ -244,6 +244,7 @@ def run_target_dqn(
         "target_update_freq": eff_target_update_freq,
         "freeze_conv_until": eff_freeze_conv_until,
         "eps_start": eps_start,
+        "episodic_life_train": True,
         "elapsed_s": round(time.time() - t0, 1),
     }
     (out / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")

@@ -43,7 +43,7 @@ def main() -> None:
     if args.mode == "scratch":
         eps_start = float(cfg["scratch_eps_start"])
     elif args.mode == "transfer_finetune":
-        eps_start = float(cfg.get("transfer_eps_start", 0.05))
+        eps_start = float(cfg.get("transfer_eps_start", 0.08))
     else:
         eps_start = float(cfg["finetune_eps_start"])
     total_steps = int(args.steps or cfg["finetune_steps"])
