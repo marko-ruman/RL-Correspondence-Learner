@@ -40,7 +40,7 @@ q_loss_type: smooth_l1
 lambda_q: 0.5
 q_warmup_start: 1500
 q_warmup_steps: 2000
-lambda_m: 50.0
+lambda_m: 100.0
 normalize_q_loss: true
 model_loss_norm: l2
 grad_clip: 5.0

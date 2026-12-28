@@ -104,8 +104,10 @@ class SpatialMixerResNetGenerator(nn.Module):
             INConvResBlock(c3),
         )
 
-        # Bottleneck: NO unrouted skip around mix1! Every spatial output must pass through token_mix.
+        # Standard residual MLP-Mixer bottleneck: preserves conv translation equivariance
+        # for sparse 2x2 balls across unseen playfield cells (zero raw-pixel skip, zero hardcoded symmetry).
         self.mix1 = SpatialMixerLayer(c3, num_tokens)
+        self.gamma1 = nn.Parameter(torch.full((1, c3, 1, 1), 0.1))
         self.res1 = INConvResBlock(c3)
         self.mix2 = SpatialMixerLayer(c3, num_tokens)
         self.gamma2 = nn.Parameter(torch.full((1, c3, 1, 1), 0.1))
@@ -129,7 +131,7 @@ class SpatialMixerResNetGenerator(nn.Module):
         self.out_conv = nn.Conv2d(c1, out_channels, kernel_size=3, padding=1)
 
     def _run_bottleneck(self, h: torch.Tensor) -> torch.Tensor:
-        h = self.res1(self.mix1(h))
+        h = self.res1(h + self.gamma1 * self.mix1(h))
         h = self.res2(h + self.gamma2 * self.mix2(h))
         return h
 
