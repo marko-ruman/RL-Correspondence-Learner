@@ -77,14 +77,16 @@ def run_target_dqn(
     source_q_path: str | Path | None = None,
     generator_ckpt: str | Path | None = None,
     x_offset: int = 0,
-    learning_starts: int = 10_000,
+    learning_starts: int | None = None,
     buffer_capacity: int = 200_000,
     train_freq: int = 4,
     batch_size: int = 32,
-    lr: float = 1e-4,
+    lr: float | None = None,
     gamma: float = 0.99,
     n_step: int = 3,
-    target_update_freq: int = 250,
+    target_update_freq: int | None = None,
+    loss_type: str | None = None,
+    freeze_conv_until: int | None = None,
     eps_start: float = 1.0,
     eps_end: float = 0.02,
     eps_decay_steps: int = 150_000,
@@ -93,6 +95,19 @@ def run_target_dqn(
     """Run one target-task Double-DQN seed with exact |M_T| x-axis offset accounting."""
     if mode not in ("scratch", "naive_finetune", "transfer_finetune"):
         raise ValueError(f"Unknown mode={mode!r}")
+
+    is_transfer = mode == "transfer_finetune"
+    eff_learning_starts = int(
+        learning_starts if learning_starts is not None else (25_000 if is_transfer else 10_000)
+    )
+    eff_lr = float(lr if lr is not None else (3e-5 if is_transfer else 1e-4))
+    eff_target_update_freq = int(
+        target_update_freq if target_update_freq is not None else (1000 if is_transfer else 250)
+    )
+    eff_loss_type = str(loss_type if loss_type is not None else ("huber" if is_transfer else "mse"))
+    eff_freeze_conv_until = int(
+        freeze_conv_until if freeze_conv_until is not None else (50_000 if is_transfer else 0)
+    )
 
     dev = torch.device(device)
     out = ensure_dir(out_dir)
@@ -131,18 +146,21 @@ def run_target_dqn(
     agent = DoubleDQNAgent(
         num_actions=train_env.action_space.n,
         gamma=gamma,
-        lr=lr,
+        lr=eff_lr,
         batch_size=batch_size,
-        target_update_freq=target_update_freq,
+        target_update_freq=eff_target_update_freq,
         double_dqn=True,
         n_step=n_step,
-        loss_type="mse",
+        loss_type=eff_loss_type,
         device=dev,
     )
     if mode in ("naive_finetune", "transfer_finetune"):
         if source_q_path is None:
             raise ValueError(f"{mode} requires source_q_path")
         agent.load_online_from_q(source_q_path)
+    if eff_freeze_conv_until > 0:
+        for p in agent.online_net.conv.parameters():
+            p.requires_grad_(False)
 
     effective_offset = int(x_offset) if mode == "transfer_finetune" else 0
     buf = AtariReplayBuffer(capacity=buffer_capacity, frame_shape=(84, 84))
@@ -163,6 +181,9 @@ def run_target_dqn(
     )
 
     for step in range(1, total_steps + 1):
+        if eff_freeze_conv_until > 0 and step == eff_freeze_conv_until:
+            for p in agent.online_net.conv.parameters():
+                p.requires_grad_(True)
         frac = min(1.0, step / max(1, eps_decay_steps))
         eps = eps_start + frac * (eps_end - eps_start)
         action = agent.online_net.act(obs, epsilon=eps, rng=rng)
@@ -182,7 +203,7 @@ def run_target_dqn(
         if done:
             obs, _ = train_env.reset()
 
-        if step >= learning_starts and step % train_freq == 0 and len(buf) >= max(batch_size, n_step + 2):
+        if step >= eff_learning_starts and step % train_freq == 0 and len(buf) >= max(batch_size, n_step + 2):
             agent.update_step(buf, rng=rng)
 
         if step % eval_every == 0 or step == total_steps:
@@ -217,6 +238,12 @@ def run_target_dqn(
         "jumpstart_return": history[0]["mean_raw_return"],
         "best_return": best_ret,
         "final_return": history[-1]["mean_raw_return"],
+        "lr": eff_lr,
+        "loss_type": eff_loss_type,
+        "learning_starts": eff_learning_starts,
+        "target_update_freq": eff_target_update_freq,
+        "freeze_conv_until": eff_freeze_conv_until,
+        "eps_start": eps_start,
         "elapsed_s": round(time.time() - t0, 1),
     }
     (out / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")

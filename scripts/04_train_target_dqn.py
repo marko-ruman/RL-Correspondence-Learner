@@ -40,7 +40,12 @@ def main() -> None:
             raise ValueError("transfer_finetune requires --generator-ckpt or --method")
         gen_ckpt = str(ROOT / f"runs/corr/{bench}/{args.method}/s{args.seed}/best_unsup.pt")
 
-    eps_start = float(cfg["scratch_eps_start"] if args.mode == "scratch" else cfg["finetune_eps_start"])
+    if args.mode == "scratch":
+        eps_start = float(cfg["scratch_eps_start"])
+    elif args.mode == "transfer_finetune":
+        eps_start = float(cfg.get("transfer_eps_start", 0.05))
+    else:
+        eps_start = float(cfg["finetune_eps_start"])
     total_steps = int(args.steps or cfg["finetune_steps"])
     device = resolve_device(args.device)
 
