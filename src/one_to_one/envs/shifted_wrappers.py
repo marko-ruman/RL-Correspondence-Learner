@@ -31,6 +31,7 @@ from .atari_wrappers import (
 BENCHMARK_ENV_IDS: dict[str, str] = {
     "pong_flip_contrast": "PongNoFrameskip-v4",
     "breakout_clutter": "BreakoutNoFrameskip-v4",
+    "pong_clutter_contrast": "PongNoFrameskip-v4",
     "pong_flip_clutter": "PongNoFrameskip-v4",
     "pong_rot90": "PongNoFrameskip-v4",
 }
@@ -95,6 +96,24 @@ def apply_shift_to_frame(
         patch = out[r0:r1, c0:c1]
         patch[bg_mask] = texture[bg_mask]
         out[r0:r1, c0:c1] = patch
+        return np.clip(out, 0.0, 255.0).astype(np.uint8)
+
+    if shift_type == "pong_clutter_contrast":
+        r0 = int(kw.get("rows_start", 14))
+        r1 = int(kw.get("rows_end", 78))
+        bg_val = int(kw.get("bg_value", 87))
+        bg_tol = int(kw.get("bg_tol", 4))
+        c_min = float(kw.get("clutter_min", 165.0))
+        c_max = float(kw.get("clutter_max", 225.0))
+        offset = float(kw.get("invert_offset", 245.0))
+        scale = float(kw.get("invert_scale", 0.90))
+
+        out = np.clip(offset - scale * f.astype(np.float32), 0.0, 255.0)
+        bg_mask = np.abs(f[r0:r1].astype(np.int16) - bg_val) <= bg_tol
+        texture = _smooth_checker_clutter(r1 - r0, f.shape[1], px, py, c_min, c_max)
+        patch = out[r0:r1]
+        patch[bg_mask] = texture[bg_mask]
+        out[r0:r1] = patch
         return np.clip(out, 0.0, 255.0).astype(np.uint8)
 
     if shift_type == "pong_flip_clutter":

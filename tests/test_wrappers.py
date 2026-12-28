@@ -11,7 +11,7 @@ from one_to_one.envs.shifted_wrappers import (
 
 @pytest.mark.parametrize(
     "shift_type",
-    ["pong_flip_contrast", "breakout_clutter", "pong_flip_clutter", "pong_rot90"],
+    ["pong_flip_contrast", "breakout_clutter", "pong_clutter_contrast", "pong_flip_clutter", "pong_rot90"],
 )
 def test_shifted_env_contract_and_determinism(shift_type: str):
     env1 = make_shifted_atari_env(shift_type, seed=42, noop_max=0)
@@ -72,6 +72,11 @@ def test_clutter_shifts_background_and_separates_foreground():
 
     f_pong = np.full((84, 84), 87, dtype=np.uint8)
     f_pong[30:33, 40:42] = 236  # bright ball
+    s_pcc = apply_shift_to_frame(f_pong, "pong_clutter_contrast", px=1.0, py=2.0)
+    pcc_bg = s_pcc[20:30, 20:30]
+    assert pcc_bg.std() > 5.0
+    assert s_pcc[30:33, 40:42].max() < pcc_bg.min() - 80  # unflipped row!
+
     s_p = apply_shift_to_frame(f_pong, "pong_flip_clutter", px=1.0, py=2.0)
     # Ball flips from rows 30:33 to 78-(33-14)=59..62
     p_bg = s_p[20:30, 20:30]

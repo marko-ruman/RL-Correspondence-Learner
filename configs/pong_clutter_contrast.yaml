@@ -1,0 +1,58 @@
+benchmark_name: pong_clutter_contrast
+game: pong
+env_id: PongNoFrameskip-v4
+shift_type: pong_clutter_contrast
+shift_kwargs:
+  rows_start: 14
+  rows_end: 78
+  bg_value: 87
+  bg_tol: 4
+  clutter_min: 165.0
+  clutter_max: 225.0
+  invert_offset: 245.0
+  invert_scale: 0.90
+  drift_vx: 0.18
+  drift_vy: 0.12
+
+source_q_path: ../N-to-1/runs/atari_sources/pong/q_best.pt
+source_wm_path: ../N-to-1/runs/atari_wms/pong/world_model.pt
+source_replay_path: ../N-to-1/runs/atari_sources/pong/replay.npz
+source_explore_replay_path: null
+
+target_collect_steps: 20000
+target_collect_policy: random
+val_fraction: 0.10
+
+gan_steps: 12000
+batch_size: 16
+grad_accum_steps: 1
+use_grad_checkpointing: false
+lr_g: 0.0002
+lr_d: 0.0001
+ema_decay: 0.999
+cycle_loss_mode: mse
+lambda_cyc: 500.0
+cycle_noise_std: 0.0
+cyc_warmup_init_frac: 1.0
+cyc_warmup_steps: 0
+use_motion_disc: false
+q_loss_type: smooth_l1
+lambda_q: 0.5
+q_warmup_start: 1500
+q_warmup_steps: 2000
+lambda_m: 50.0
+normalize_q_loss: true
+model_loss_norm: l2
+grad_clip: 5.0
+pool_size: 64
+eval_every: 1000
+preview_every: 2000
+eval_episodes: 20
+
+finetune_steps: 400000
+finetune_eval_every: 20000
+finetune_eval_episodes: 10
+finetune_threshold_raw: 10.0
+scratch_eps_start: 1.0
+finetune_eps_start: 0.15
+eps_end: 0.02

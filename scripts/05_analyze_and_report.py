@@ -60,7 +60,7 @@ def main() -> None:
     out_md = Path(args.out_md)
     ensure_dir(out_md.parent)
 
-    benchmarks = ["pong_flip_contrast", "breakout_clutter", "pong_flip_clutter", "pong_rot90"]
+    benchmarks = ["pong_flip_contrast", "breakout_clutter", "pong_clutter_contrast", "pong_flip_clutter", "pong_rot90"]
     gan_methods = ["cyclegan", "q_only", "m_only", "full"]
     ft_methods = ["scratch", "naive_finetune", "cyclegan", "q_only", "m_only", "full"]
 
