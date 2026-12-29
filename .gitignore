@@ -27,3 +27,5 @@ reports/gate0_local/
 Thumbs.db
 .idea/
 .vscode/
+
+data/

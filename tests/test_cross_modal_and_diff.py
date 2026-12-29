@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import dataclasses
+
+import cv2
 import numpy as np
 import pytest
 import torch
@@ -100,3 +103,44 @@ def test_cross_modal_gradient_isolation_and_smoke(tmp_path) -> None:
     # Verify G_T and G_S actively received gradients
     assert any(p.grad is not None and torch.isfinite(p.grad).all() for p in trainer.G_T.parameters())
     assert any(p.grad is not None and torch.isfinite(p.grad).all() for p in trainer.G_S.parameters())
+
+
+def test_cross_modal_realcam_env(tmp_path) -> None:
+    rng = np.random.default_rng(42)
+    for i in range(2):
+        img = rng.integers(0, 256, size=(96, 96), dtype=np.uint8)
+        assert cv2.imwrite(str(tmp_path / f"bg_{i:02d}.png"), img)
+
+    for task_name in ("pendulum_realcam", "pendulum_realcam_hard"):
+        spec = dataclasses.replace(get_task_spec(task_name), bg_dir=str(tmp_path))
+        env_a = CrossModalEnv(spec, seed=0, scene_seed=0)
+        env_b = CrossModalEnv(spec, seed=90_000, scene_seed=0)
+        # Same scene_seed reproduces the exact camera pose, blur, and background photo
+        assert env_a.scene is not None and env_b.scene is not None
+        assert env_a.scene.photo_path == env_b.scene.photo_path
+        assert np.allclose(env_a.scene.M, env_b.scene.M)
+        assert np.allclose(env_a.scene.bg_warped, env_b.scene.bg_warped)
+
+        vec, pix = env_a.reset(seed=0)
+        assert vec.shape == (spec.state_dim,)
+        assert pix.shape == (spec.stack_size, spec.img_size, spec.img_size)
+        assert pix.dtype == np.uint8
+        gain0 = env_a._gain
+
+        vec2, pix2, r, _, _ = env_a.step(0)
+        assert vec2.shape == (spec.state_dim,)
+        assert pix2.shape == (spec.stack_size, spec.img_size, spec.img_size)
+        assert isinstance(r, float)
+
+        if task_name == "pendulum_realcam_hard":
+            gains = [gain0]
+            for ep in range(1, 6):
+                env_a.reset(seed=ep)
+                gains.append(env_a._gain)
+            assert len({round(g, 6) for g in gains}) > 1
+        else:
+            env_a.reset(seed=1)
+            assert env_a._gain == 1.0
+
+        env_a.close()
+        env_b.close()

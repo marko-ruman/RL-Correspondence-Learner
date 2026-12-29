@@ -214,9 +214,14 @@ def main() -> None:
                 x_offset_marker=x_off,
             )
 
-    # Section 3: Cross-modality transfer (90-deg rotated raw pixels -> physics vector R^3)
-    cm_dir = runs_dir / "cross_modal" / "pendulum_rot90"
-    if cm_dir.exists():
+    # Section 3: Cross-modality transfer (raw / real-photo rotated pixels -> physics vector R^3)
+    cm_tasks = ("pendulum_rot90", "pendulum_realcam", "pendulum_realcam_hard")
+    cm_header_written = False
+    has_realcam = False
+    for cm_task in cm_tasks:
+        cm_dir = runs_dir / "cross_modal" / cm_task
+        if not cm_dir.exists():
+            continue
         cm_rows: list[str] = []
         oracle_ret = None
         wm_r2 = None
@@ -238,13 +243,19 @@ def main() -> None:
                 f"{np.mean(rets):.2f} | {np.mean(r2s):.3f} | {100.0 * np.mean(orients):.0f}% |"
             )
         if cm_rows:
-            lines.extend([
-                "## 3. Cross-Modality Transfer (`pendulum_rot90`: 90°-Rotated Raw Pixels → `ℝ³`)",
-                "",
-                "Zero paired `(image, vector)` labels, zero synthetic clutter, zero hardcoded geometric layers. "
-                "Exact thesis norms: `L1` for `L_Cyc`, `L2` for `L_Q` (`q_var`-normalized) and `L_M` (`delta_var`-normalized).",
-                "",
-            ])
+            if not cm_header_written:
+                lines.extend([
+                    "## 3. Cross-Modality Transfer (Raw / Real-Photo Rotated Pixels → `ℝ³`)",
+                    "",
+                    "Zero paired `(image, vector)` labels, zero synthetic clutter, zero hardcoded geometric layers. "
+                    "Exact thesis norms: `L1` for `L_Cyc`, `L2` for `L_Q` (`q_var`-normalized) and `L_M` (`delta_var`-normalized).",
+                    "",
+                ])
+                cm_header_written = True
+            if cm_task.startswith("pendulum_realcam"):
+                has_realcam = True
+            lines.append(f"### `{cm_task}`")
+            lines.append("")
             if oracle_ret is not None and wm_r2 is not None:
                 lines.append(f"- Source vector oracle return: **{oracle_ret:.2f}** | Source `F_S` held-out $R^2$: **{wm_r2:.5f}**")
                 lines.append("")
@@ -312,7 +323,9 @@ def main() -> None:
         "- **Novotný Q5 (`|M_T|` accounting & checkpoint leakage):** Legacy `best_model` selection by target reward is completely removed. Checkpoints are chosen strictly unsupervised on a chronological 10% validation split, and all fine-tuning curves & AUCs include `|M_T|` on the x-axis.",
         "- **Straka #7 (`L_Q` vanishes under exact cycle):** Acknowledged explicitly. Under finite capacity and background clutter, `G_T(G_S(s)) ≠ s`, so `L_Q` acts as a *Q-weighted perceptual cycle regularizer* protecting low-pixel-area, high-value objects (the ball and paddle).",
         "- **Straka #8 (disentangling loss vs architecture):** All 4 GAN objectives (`cyclegan`, `q_only`, `m_only`, `full`) share ONE identical unbiased `SpatialMixerResNetGenerator` (`InstanceNorm2d` + `21×21` Spatial MLP-Mixer, NO rotation/flip layer) and identical `λ_Cyc`.",
-        "- **Pevný (symmetries, established benchmarks & approximate dynamics):** Validated with zero hardcoded geometric layers across two established Atari visual-shift benchmarks (`breakout_clutter`, `pong_clutter_contrast`), real ALE difficulty modes (`breakout_diff1`, `pong_diff2` — graceful degradation under `F_T ≠ F_S`), exact-oracle `PlanarControl` (10 seeds, `100%` flip breaking), and unpaired cross-modality `pendulum_rot90` (5/5 seeds, `R²=0.991`, `100%` orientation vs `10%` on `cyclegan`/`q_only`). On pixel-to-pixel `Pong-Flip*`, Gate 0 confirms the `8.83×` `L2` flip gap in the objective while transparently documenting the CNN/Mixer `det=+1 → det=-1` generator optimization barrier.",
+        "- **Pevný (symmetries, established benchmarks & approximate dynamics):** Validated with zero hardcoded geometric layers across two established Atari visual-shift benchmarks (`breakout_clutter`, `pong_clutter_contrast`), real ALE difficulty modes (`breakout_diff1`, `pong_diff2` — graceful degradation under `F_T ≠ F_S`), exact-oracle `PlanarControl` (10 seeds, `100%` flip breaking), and unpaired cross-modality `pendulum_rot90` (5/5 seeds, `R²=0.991`, `100%` orientation vs `10%` on `cyclegan`/`q_only`)"
+        + (", plus real-photograph uncalibrated-camera `pendulum_realcam` / `pendulum_realcam_hard` (see Section 3)" if has_realcam else "")
+        + ". On pixel-to-pixel `Pong-Flip*`, Gate 0 confirms the `8.83×` `L2` flip gap in the objective while transparently documenting the CNN/Mixer `det=+1 → det=-1` generator optimization barrier.",
     ])
 
     out_md.write_text("\n".join(lines) + "\n", encoding="utf-8")

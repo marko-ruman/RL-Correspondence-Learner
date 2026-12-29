@@ -64,6 +64,18 @@ class CrossModalTaskSpec:
     target_buffer_steps: int = 15_000
     eval_episodes: int = 20
     discrete_torques: tuple[float, ...] | None = None
+    # --- "Real camera" appearance model (bg_mode == "photo"); all defaults keep old tasks unchanged ---
+    bg_mode: str = "none"  # "photo" = static REAL photograph behind the object + uncalibrated camera
+    bg_dir: str = "data/real_backgrounds"
+    cam_tilt_deg: float = 0.0  # extra random camera roll on top of rot90_k*90 (uncalibrated extrinsics)
+    cam_scale_jitter: float = 0.0
+    cam_shift_px: float = 0.0
+    bg_lo: float = 0.08  # photo intensity range after robust stretch (dim scene, bright object)
+    bg_hi: float = 0.55
+    obj_level: float = 0.92
+    blur_sigma_max: float = 0.0  # per-scene lens defocus
+    noise_sigma: float = 0.0  # per-frame sensor noise (intensity units in [0,1])
+    gain_jitter: float = 0.0  # per-EPISODE global exposure change (+-)
 
 
 TASK_SPECS: dict[str, CrossModalTaskSpec] = {
@@ -100,6 +112,58 @@ TASK_SPECS: dict[str, CrossModalTaskSpec] = {
         eval_episodes=20,
         discrete_torques=(-2.0, -1.0, 0.0, 1.0, 2.0),
     ),
+    # Same frozen vector Q_S / F_S as pendulum_rot90, but the target is a *real-photo camera*:
+    # a real natural photograph behind the pendulum, unknown camera roll (90 deg +- tilt), zoom,
+    # shift, lens blur and sensor noise. Different seed == different photo & different camera pose.
+    "pendulum_realcam": CrossModalTaskSpec(
+        name="pendulum_realcam",
+        env_id="Pendulum-v1",
+        state_dim=3,
+        num_actions=5,
+        dim_names=("cos_theta", "sin_theta", "theta_dot"),
+        antisym_dims=(1, 2),
+        crop=(100, 400, 100, 400),
+        rot90_k=1,
+        frame_skip=1,
+        source_dqn_steps=80_000,
+        source_early_stop=-220.0,
+        source_buffer_steps=20_000,
+        target_buffer_steps=15_000,
+        eval_episodes=20,
+        discrete_torques=(-2.0, -1.0, 0.0, 1.0, 2.0),
+        bg_mode="photo",
+        cam_tilt_deg=12.0,
+        cam_scale_jitter=0.10,
+        cam_shift_px=3.0,
+        blur_sigma_max=0.8,
+        noise_sigma=0.02,
+        gain_jitter=0.0,
+    ),
+    # Harder: additionally a different global exposure every episode (lighting drift).
+    "pendulum_realcam_hard": CrossModalTaskSpec(
+        name="pendulum_realcam_hard",
+        env_id="Pendulum-v1",
+        state_dim=3,
+        num_actions=5,
+        dim_names=("cos_theta", "sin_theta", "theta_dot"),
+        antisym_dims=(1, 2),
+        crop=(100, 400, 100, 400),
+        rot90_k=1,
+        frame_skip=1,
+        source_dqn_steps=80_000,
+        source_early_stop=-220.0,
+        source_buffer_steps=20_000,
+        target_buffer_steps=15_000,
+        eval_episodes=20,
+        discrete_torques=(-2.0, -1.0, 0.0, 1.0, 2.0),
+        bg_mode="photo",
+        cam_tilt_deg=12.0,
+        cam_scale_jitter=0.10,
+        cam_shift_px=3.0,
+        blur_sigma_max=0.8,
+        noise_sigma=0.03,
+        gain_jitter=0.15,
+    ),
 }
 
 
@@ -135,20 +199,99 @@ def get_task_spec(task_name: str) -> CrossModalTaskSpec:
 # ---------------------------------------------------------------------------
 
 
+def list_background_photos(bg_dir: str | Path) -> list[Path]:
+    p = Path(bg_dir)
+    if not p.is_absolute():
+        p = Path(__file__).resolve().parents[2] / p
+    files = sorted([*p.glob("*.jpg"), *p.glob("*.jpeg"), *p.glob("*.png")])
+    if not files:
+        raise FileNotFoundError(
+            f"No real background photos in {p}. Run: python scripts/08_fetch_real_backgrounds.py"
+        )
+    return files
+
+
+class RealCameraScene:
+    """A fixed 'room + camera': one real photograph + an uncalibrated camera pose.
+
+    Everything is drawn from `scene_seed` ONLY, so the training data (M_T), the held-out probe
+    and the closed-loop evaluation of the same seed see the very same camera. None of these
+    parameters is ever shown to the method (no labels, no paired data, no hardcoded layer).
+    """
+
+    def __init__(self, spec: CrossModalTaskSpec, scene_seed: int) -> None:
+        self.spec = spec
+        rng = np.random.default_rng(10_000 + int(scene_seed))
+        files = list_background_photos(spec.bg_dir)
+        self.photo_path = files[int(scene_seed) % len(files)]
+        img = cv2.imread(str(self.photo_path), cv2.IMREAD_GRAYSCALE)
+        if img is None:
+            raise RuntimeError(f"Could not read {self.photo_path}")
+        h, w = img.shape
+        side = int(min(h, w) * rng.uniform(0.7, 1.0))
+        r0 = int(rng.integers(0, h - side + 1))
+        c0 = int(rng.integers(0, w - side + 1))
+        crop = img[r0 : r0 + side, c0 : c0 + side]
+        n = spec.img_size
+        bg = cv2.resize(crop, (n, n), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+        lo, hi = np.percentile(bg, [2.0, 98.0])
+        bg = np.clip((bg - lo) / max(hi - lo, 1e-3), 0.0, 1.0)
+        bg = spec.bg_lo + (spec.bg_hi - spec.bg_lo) * bg
+
+        tilt = float(rng.uniform(-spec.cam_tilt_deg, spec.cam_tilt_deg))
+        scale = 1.0 + float(rng.uniform(-spec.cam_scale_jitter, spec.cam_scale_jitter))
+        shift = rng.uniform(-spec.cam_shift_px, spec.cam_shift_px, size=2)
+        ctr = ((n - 1) / 2.0, (n - 1) / 2.0)
+        # cv2 angle > 0 is counter-clockwise, i.e. the same sense as np.rot90(k=1)
+        M = cv2.getRotationMatrix2D(ctr, 90.0 * (spec.rot90_k % 4) + tilt, scale)
+        M[:, 2] += shift
+        self.M = M
+        self.tilt_deg = tilt
+        self.scale = scale
+        self.blur_sigma = float(rng.uniform(0.0, spec.blur_sigma_max))
+        self.bg_warped = cv2.warpAffine(
+            bg, M, (n, n), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT
+        )
+
+    def render(self, alpha: np.ndarray, gain: float, noise_rng: np.random.Generator) -> np.ndarray:
+        n = self.spec.img_size
+        a = cv2.warpAffine(
+            alpha, self.M, (n, n), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0
+        )
+        comp = self.bg_warped * (1.0 - a) + self.spec.obj_level * a
+        comp = comp * float(gain)
+        if self.blur_sigma > 0.1:
+            comp = cv2.GaussianBlur(comp, (0, 0), self.blur_sigma)
+        if self.spec.noise_sigma > 0.0:
+            comp = comp + noise_rng.normal(0.0, self.spec.noise_sigma, size=comp.shape)
+        return np.clip(comp * 255.0 + 0.5, 0, 255).astype(np.uint8)
+
+
 class CrossModalEnv:
     """Standard Gymnasium physics env exposing vector state and camera pixels."""
 
-    def __init__(self, spec: CrossModalTaskSpec, seed: int = 0) -> None:
+    def __init__(self, spec: CrossModalTaskSpec, seed: int = 0, scene_seed: int | None = None) -> None:
         self.spec = spec
         self.env = gym.make(spec.env_id, render_mode="rgb_array")
         self._frames: deque[np.ndarray] = deque(maxlen=spec.stack_size)
         self._seed = int(seed)
+        self.scene: RealCameraScene | None = None
+        self._gain = 1.0
+        self._noise_rng = np.random.default_rng(int(seed) + 31_337)
+        if spec.bg_mode == "photo":
+            self.scene = RealCameraScene(spec, int(seed if scene_seed is None else scene_seed))
 
     def _preprocess(self, rgb: np.ndarray) -> np.ndarray:
         r0, r1, c0, c1 = self.spec.crop
         patch = rgb[r0:r1, c0:c1]
         gray = cv2.cvtColor(patch, cv2.COLOR_RGB2GRAY)
         inv = 255 - gray  # white background -> 0, dark cart/pole/pendulum -> bright foreground
+        if self.scene is not None:
+            mask = (inv > 25).astype(np.float32)
+            alpha = cv2.resize(
+                mask, (self.spec.img_size, self.spec.img_size), interpolation=cv2.INTER_AREA
+            )
+            return self.scene.render(np.clip(alpha, 0.0, 1.0), self._gain, self._noise_rng)
         small = cv2.resize(inv, (self.spec.img_size, self.spec.img_size), interpolation=cv2.INTER_AREA)
         if self.spec.rot90_k % 4 != 0:
             small = np.rot90(small, k=self.spec.rot90_k).copy()
@@ -166,6 +309,9 @@ class CrossModalEnv:
     def reset(self, seed: int | None = None) -> tuple[np.ndarray, np.ndarray]:
         use_seed = self._seed if seed is None else int(seed)
         vec, _ = self.env.reset(seed=use_seed)
+        if self.scene is not None:
+            g = self.spec.gain_jitter
+            self._gain = 1.0 + (float(self._noise_rng.uniform(-g, g)) if g > 0 else 0.0)
         frame = self._render_frame()
         self._frames.clear()
         for _ in range(self.spec.stack_size):
@@ -500,7 +646,7 @@ def collect_target_pixel_data(
     ensure_dir(p.parent)
     n_steps = int(steps_override or spec.target_buffer_steps)
     rng = np.random.default_rng(seed + 1000)
-    env = CrossModalEnv(spec, seed=seed)
+    env = CrossModalEnv(spec, seed=seed, scene_seed=seed)
 
     frames = np.zeros((n_steps, spec.img_size, spec.img_size), dtype=np.uint8)
     actions = np.zeros(n_steps, dtype=np.int64)
@@ -1089,7 +1235,7 @@ def evaluate_cross_modal(
     orient_acc = float(np.mean([1.0 if corrs[d] > 0.25 else 0.0 for d in spec.antisym_dims]))
 
     # 2. Zero-shot control return: a* = argmax_a Q_S(G_T(pix_obs), a)
-    env = CrossModalEnv(spec, seed=seed + 90_000)
+    env = CrossModalEnv(spec, seed=seed + 90_000, scene_seed=seed)
     returns = []
     for ep in range(spec.eval_episodes):
         _, pix = env.reset(seed=seed + 90_000 + ep)

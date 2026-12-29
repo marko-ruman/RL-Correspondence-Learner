@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -32,11 +33,20 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--lambda-q", type=float, default=5.0)
     parser.add_argument("--lambda-m", type=float, default=25.0)
+    parser.add_argument("--lambda-cyc-t", type=float, default=25.0)
+    parser.add_argument("--lambda-coral", type=float, default=25.0)
     parser.add_argument("--source-dqn-steps", type=int, default=None)
     parser.add_argument("--target-steps", type=int, default=None)
     parser.add_argument("--out-root", type=str, default=str(ROOT / "runs/cross_modal"))
     parser.add_argument("--report-dir", type=str, default=str(ROOT / "reports/cross_modal"))
     parser.add_argument("--device", type=str, default="auto")
+    parser.add_argument(
+        "--reuse-source-from",
+        type=str,
+        default=None,
+        help="Copy source_bundle.pt (frozen Q_S, F_S, M_S) from this dir if absent, so a new camera "
+        "is evaluated against the IDENTICAL source policy (e.g. runs/cross_modal/pendulum_rot90/source).",
+    )
     parser.add_argument("--skip-if-done", action="store_true")
     parser.add_argument("--analyze-only", action="store_true")
     args = parser.parse_args()
@@ -51,6 +61,15 @@ def main() -> None:
     spec = get_task_spec(args.task)
     device = resolve_device(args.device)
     source_dir = out_root / spec.name / "source"
+    if args.reuse_source_from:
+        src_bundle = Path(args.reuse_source_from) / "source_bundle.pt"
+        dst_bundle = source_dir / "source_bundle.pt"
+        if src_bundle.exists() and not dst_bundle.exists():
+            ensure_dir(source_dir)
+            shutil.copy2(src_bundle, dst_bundle)
+            print(f"[source] reusing frozen source bundle {src_bundle} -> {dst_bundle}", flush=True)
+        elif not src_bundle.exists() and not dst_bundle.exists():
+            print(f"[source] WARNING: {src_bundle} not found; training a fresh source bundle", flush=True)
     bundle = ensure_source_bundle(
         spec,
         source_dir,
@@ -80,6 +99,8 @@ def main() -> None:
                 batch_size=args.batch_size,
                 lambda_q=args.lambda_q,
                 lambda_m=args.lambda_m,
+                lambda_cyc_t=args.lambda_cyc_t,
+                lambda_coral=args.lambda_coral,
             )
             trainer = CrossModalTrainer(spec, cfg, bundle, target_npz, run_dir, device=device)
             trainer.run()
