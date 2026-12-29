@@ -34,6 +34,10 @@ BENCHMARK_ENV_IDS: dict[str, str] = {
     "pong_clutter_contrast": "PongNoFrameskip-v4",
     "pong_flip_clutter": "PongNoFrameskip-v4",
     "pong_rot90": "PongNoFrameskip-v4",
+    "breakout_diff1": "BreakoutNoFrameskip-v4",
+    "pong_diff2": "PongNoFrameskip-v4",
+    "breakout_identity": "BreakoutNoFrameskip-v4",
+    "pong_identity": "PongNoFrameskip-v4",
 }
 
 
@@ -135,6 +139,9 @@ def apply_shift_to_frame(
         patch[bg_mask] = texture[bg_mask]
         out[r0:r1] = patch
         return np.clip(out, 0.0, 255.0).astype(np.uint8)
+
+    if shift_type in ("identity", "breakout_identity", "pong_identity"):
+        return f.copy()
 
     if shift_type == "pong_rot90":
         k = int(kw.get("k", 1))
@@ -280,6 +287,11 @@ def make_shifted_atari_env(
         "full_action_space": full_action_space,
         "repeat_action_probability": repeat_action_probability,
     }
+    kw = shift_kwargs or {}
+    if kw.get("ale_mode") is not None:
+        kwargs["mode"] = int(kw["ale_mode"])
+    if kw.get("ale_difficulty") is not None:
+        kwargs["difficulty"] = int(kw["ale_difficulty"])
     if "NoFrameskip" not in eid:
         kwargs["frameskip"] = 1
     env = gym.make(eid, **kwargs)
