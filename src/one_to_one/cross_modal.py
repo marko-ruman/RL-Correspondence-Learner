@@ -76,6 +76,10 @@ class CrossModalTaskSpec:
     blur_sigma_max: float = 0.0  # per-scene lens defocus
     noise_sigma: float = 0.0  # per-frame sensor noise (intensity units in [0,1])
     gain_jitter: float = 0.0  # per-EPISODE global exposure change (+-)
+    # Optional target physics mismatch (F_T != F_S) for cross-physics sim-to-real
+    target_gravity: float | None = None
+    target_mass: float | None = None
+    target_length: float | None = None
 
 
 TASK_SPECS: dict[str, CrossModalTaskSpec] = {
@@ -163,6 +167,35 @@ TASK_SPECS: dict[str, CrossModalTaskSpec] = {
         blur_sigma_max=0.8,
         noise_sigma=0.03,
         gain_jitter=0.15,
+    ),
+    # Cross-physics sim-to-real (F_T != F_S): heavier/shorter pendulum under stronger gravity
+    # (+10% gravity, +10% mass, -5% length -> +16% grav accel, ~5x higher 1-step F_S error) + real-photo camera.
+    "pendulum_diffphys_realcam": CrossModalTaskSpec(
+        name="pendulum_diffphys_realcam",
+        env_id="Pendulum-v1",
+        state_dim=3,
+        num_actions=5,
+        dim_names=("cos_theta", "sin_theta", "theta_dot"),
+        antisym_dims=(1, 2),
+        crop=(100, 400, 100, 400),
+        rot90_k=1,
+        frame_skip=1,
+        source_dqn_steps=80_000,
+        source_early_stop=-220.0,
+        source_buffer_steps=20_000,
+        target_buffer_steps=15_000,
+        eval_episodes=20,
+        discrete_torques=(-2.0, -1.0, 0.0, 1.0, 2.0),
+        bg_mode="photo",
+        cam_tilt_deg=12.0,
+        cam_scale_jitter=0.10,
+        cam_shift_px=3.0,
+        blur_sigma_max=0.8,
+        noise_sigma=0.02,
+        gain_jitter=0.0,
+        target_gravity=11.0,
+        target_mass=1.10,
+        target_length=0.95,
     ),
 }
 
@@ -273,6 +306,12 @@ class CrossModalEnv:
     def __init__(self, spec: CrossModalTaskSpec, seed: int = 0, scene_seed: int | None = None) -> None:
         self.spec = spec
         self.env = gym.make(spec.env_id, render_mode="rgb_array")
+        if spec.target_gravity is not None:
+            self.env.unwrapped.g = float(spec.target_gravity)
+        if spec.target_mass is not None:
+            self.env.unwrapped.m = float(spec.target_mass)
+        if spec.target_length is not None:
+            self.env.unwrapped.l = float(spec.target_length)
         self._frames: deque[np.ndarray] = deque(maxlen=spec.stack_size)
         self._seed = int(seed)
         self.scene: RealCameraScene | None = None
@@ -1256,7 +1295,7 @@ def evaluate_cross_modal(
         n_cols = spec.state_dim + 2
         fig, axes = plt.subplots(1, n_cols, figsize=(3.2 * n_cols, 3.2))
         axes[0].imshow(probe_pix[0, -1], cmap="gray", vmin=0, vmax=255)
-        axes[0].set_title("Target s_T (rot90)")
+        axes[0].set_title("Target Camera s_T" if spec.bg_mode == "photo" else "Target s_T (rot90)")
         axes[0].axis("off")
         axes[1].imshow(np.clip(recs[0][0, -1], 0.0, 1.0), cmap="gray", vmin=0, vmax=1)
         axes[1].set_title("Cycle G_S(G_T(s_T))")

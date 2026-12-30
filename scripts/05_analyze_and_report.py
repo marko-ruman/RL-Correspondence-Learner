@@ -63,6 +63,7 @@ def main() -> None:
     benchmarks = [
         "breakout_clutter",
         "pong_clutter_contrast",
+        "breakout_diff1_clutter",
         "breakout_diff1",
         "pong_diff2",
         "pong_flip_clutter",
@@ -215,7 +216,7 @@ def main() -> None:
             )
 
     # Section 3: Cross-modality transfer (raw / real-photo rotated pixels -> physics vector R^3)
-    cm_tasks = ("pendulum_rot90", "pendulum_realcam", "pendulum_realcam_hard")
+    cm_tasks = ("pendulum_rot90", "pendulum_realcam", "pendulum_realcam_hard", "pendulum_diffphys_realcam")
     cm_header_written = False
     has_realcam = False
     for cm_task in cm_tasks:

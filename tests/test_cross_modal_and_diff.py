@@ -111,10 +111,14 @@ def test_cross_modal_realcam_env(tmp_path) -> None:
         img = rng.integers(0, 256, size=(96, 96), dtype=np.uint8)
         assert cv2.imwrite(str(tmp_path / f"bg_{i:02d}.png"), img)
 
-    for task_name in ("pendulum_realcam", "pendulum_realcam_hard"):
+    for task_name in ("pendulum_realcam", "pendulum_realcam_hard", "pendulum_diffphys_realcam"):
         spec = dataclasses.replace(get_task_spec(task_name), bg_dir=str(tmp_path))
         env_a = CrossModalEnv(spec, seed=0, scene_seed=0)
         env_b = CrossModalEnv(spec, seed=90_000, scene_seed=0)
+        if task_name == "pendulum_diffphys_realcam":
+            assert env_a.env.unwrapped.g == pytest.approx(11.0)
+            assert env_a.env.unwrapped.m == pytest.approx(1.10)
+            assert env_a.env.unwrapped.l == pytest.approx(0.95)
         # Same scene_seed reproduces the exact camera pose, blur, and background photo
         assert env_a.scene is not None and env_b.scene is not None
         assert env_a.scene.photo_path == env_b.scene.photo_path
@@ -144,3 +148,24 @@ def test_cross_modal_realcam_env(tmp_path) -> None:
 
         env_a.close()
         env_b.close()
+
+
+def test_breakout_diff1_clutter_config() -> None:
+    from pathlib import Path
+    from one_to_one.utils import load_yaml_config
+
+    cfg = load_yaml_config(Path(__file__).resolve().parents[1] / "configs/breakout_diff1_clutter.yaml")
+    assert cfg["benchmark_name"] == "breakout_diff1_clutter"
+    assert cfg["shift_type"] == "breakout_clutter"
+    assert cfg["shift_kwargs"]["ale_difficulty"] == 1
+    env = make_shifted_atari_env(
+        shift_type=cfg["shift_type"],
+        env_id=cfg["env_id"],
+        shift_kwargs=cfg["shift_kwargs"],
+        seed=0,
+        return_clean_info=True,
+    )
+    obs, info = env.reset(seed=0)
+    assert obs.shape == (4, 84, 84)
+    assert not np.array_equal(obs, info["clean_obs"])
+    env.close()
